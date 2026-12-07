@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Claude Buddy</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+  /* Quick capture: a note for the inbox, or (starting "remind me…") a reminder. The line under the box says which,
+     and when, before you press Enter. */
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  body { font: 14px/1.4 "Segoe UI", system-ui, sans-serif; color: #2b1d16; }
+  .card {
+    position: absolute; inset: 8px; box-sizing: border-box; padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 6px;
+    background: #fffaf5; border: 2px solid #6e3320; border-radius: 12px; box-shadow: 0 8px 22px rgba(0, 0, 0, .28);
+    animation: pop .14s ease-out;
+  }
+  @keyframes pop { from { transform: translateY(6px) scale(.97); opacity: 0; } }
+  .top { display: flex; align-items: center; gap: 6px; font: 600 12px "Segoe UI", system-ui, sans-serif; color: #8a5a44; -webkit-app-region: drag; cursor: move; }
+  .top .dot { width: 8px; height: 8px; border-radius: 2px; background: #d97757; }
+  .top .close { margin-left: auto; -webkit-app-region: no-drag; border: 0; background: none; color: #8a5a44; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
+  textarea {
+    flex: 1; width: 100%; box-sizing: border-box; resize: none; border: 1px solid #e4d3c6; border-radius: 8px; padding: 7px 9px;
+    font: inherit; color: inherit; background: #fff; outline: none;
+  }
+  textarea:focus { border-color: #d97757; box-shadow: 0 0 0 2px rgba(217, 119, 87, .18); }
+  textarea::placeholder { color: #b39a8c; }
+  .preview { min-height: 19px; font-size: 13px; color: #5a4336; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .preview.reminder { color: #8a4b00; font-weight: 600; }
+  .preview.warn { color: #b3261e; }
+  .preview.empty { color: #b39a8c; }
+  .foot { font-size: 11px; color: #a08878; display: flex; gap: 10px; }
+  .card.saved { animation: saved .22s ease-in forwards; }
+  @keyframes saved { to { transform: translateY(18px) scale(.9); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .card, .card.saved { animation-duration: .01s; } }
+</style>
+</head>
+<body>
+  <div class="card" id="card">
+    <div class="top"><span class="dot"></span><span>Quick capture</span><button class="close" id="close" title="Close (Esc)" aria-label="Close">×</button></div>
+    <textarea id="text" maxlength="2000" aria-label="Note or reminder"
+      placeholder="Jot a note… or “remind me at 3pm to call the vendor”"></textarea>
+    <div class="preview empty" id="preview" aria-live="polite">Notes go to your inbox. Start with “remind me” for a reminder.</div>
+    <div class="foot"><span>Enter to save</span><span>Shift+Enter new line</span><span>Esc to close</span></div>
+  </div>
+<script>
+  'use strict';
+  const api = window.captureApi || { parse: async () => ({ kind: 'empty' }), save() {}, cancel() {}, onInit() {}, onError() {} };
+  const text = document.getElementById('text'), preview = document.getElementById('preview'), card = document.getElementById('card');
+  let last = null, seq = 0, saving = false;
+
+  async function refresh() {
+    const mine = ++seq, r = await api.parse(text.value);
+    if (mine !== seq) return; // typed on since
+    last = r;
+    preview.className = 'preview ' + (r.kind === 'reminder' ? 'reminder' : r.kind === 'need-time' ? 'warn' : r.kind === 'empty' ? 'empty' : '');
+    preview.textContent = r.label || 'Notes go to your inbox. Start with “remind me” for a reminder.';
+  }
+  function save() {
+    if (saving || !text.value.trim()) return;
+    if (last && last.kind === 'need-time') { preview.className = 'preview warn'; text.focus(); return; } // say when first
+    saving = true;
+    card.classList.add('saved');
+    setTimeout(() => api.save(text.value), 120);
+  }
+  text.addEventListener('input', refresh);
+  document.getElementById('close').addEventListener('click', () => api.cancel());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); api.cancel(); }
+    else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); }
+  });
+  api.onInit((s) => { // opened (again): start from what we were given, cursor at the end
+    saving = false;
+    card.classList.remove('saved');
+    text.value = (s && s.text) || '';
+    text.focus();
+    text.setSelectionRange(text.value.length, text.value.length);
+    refresh();
+  });
+  api.onError((msg) => { saving = false; card.classList.remove('saved'); preview.className = 'preview warn'; preview.textContent = msg; text.focus(); });
+  text.focus();
+</script>
+</body>
+</html>

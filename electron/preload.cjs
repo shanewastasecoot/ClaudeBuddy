@@ -1,7 +1,7 @@
 /**
  * Preload — the only bridge between the page (buddy.js) and the desktop shell (main.cjs).
  */
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('buddyDesktop', {
   /** Promise of { displays, settings, pos, pomo }. */
@@ -54,4 +54,23 @@ contextBridge.exposeInMainWorld('buddyDesktop', {
   hugStop: () => ipcRenderer.send('hug:stop'),
   /** cb({ x, y }): the larva burst out; where the pointer was (screen DIPs). */
   onHugEnded: (cb) => ipcRenderer.on('buddy:hug-ended', (_e, c) => cb(c)),
+  // ---- desk tools
+  /** cb({ text, title, level: info|warn|alert, sound, sticky, source }) when something POSTs to /notify. */
+  onNotify: (cb) => ipcRenderer.on('buddy:notify', (_e, n) => cb(n)),
+  /** cb({ id, text, late }) when a reminder goes off; cb({ id }) on onRemindCancel when it's done or snoozed from the menu. */
+  onRemind: (cb) => ipcRenderer.on('buddy:remind', (_e, r) => cb(r)),
+  onRemindCancel: (cb) => ipcRenderer.on('buddy:remind-cancel', (_e, r) => cb(r)),
+  /** cb({ kind: note|reminder|copy|file|busy|error, label }): something you asked for got done (or didn't). */
+  onCaptured: (cb) => ipcRenderer.on('buddy:captured', (_e, c) => cb(c)),
+  /** You clicked him while a reminder was up: it's done. */
+  remindAck: (id) => ipcRenderer.send('buddy:remind-ack', { id: String(id) }),
+  /** Open the quick-capture box. */
+  capture: () => ipcRenderer.send('buddy:capture'),
+  /** Files dropped on him (File objects): main gets their paths and shows what he can do with them. Returns how many. */
+  dropFiles: (files) => {
+    const paths = [];
+    for (const f of Array.from(files || [])) { try { const p = webUtils.getPathForFile(f); if (p) paths.push(p); } catch { /* not a real file */ } }
+    if (paths.length) ipcRenderer.send('buddy:drop', paths);
+    return paths.length;
+  },
 });
