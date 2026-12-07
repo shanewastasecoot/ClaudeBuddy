@@ -41,6 +41,9 @@
     podOn: '#46ff86',
     podOff: '#1f5a35',
     steam: '#cfc8c0',
+    sign: '#fffaf0',     // the reminder sign he holds up
+    signInk: '#6e3320',
+    signEdge: '#cbc5bb',
   };
 
   // ---------------------------------------------------------------- sprite
@@ -130,6 +133,14 @@
       const cx = x1 + 1, cy = ay - 4 - (p.sipping ? 1 : 0);
       rect(cx, cy, 2, 4, PAL.glass);
       rect(cx, cy, 2, 1, PAL.glassTop);
+    }
+
+    // a reminder: a little sign held up over his head in both claws, scribbled on
+    if (p.sign) {
+      const sy = top - 4;
+      rect(x0, sy, bodyW, 3, PAL.sign);
+      rect(x0, sy + 2, bodyW, 1, PAL.signEdge);
+      for (let x = x0 + 2; x <= x1 - 2; x++) if ((x + (p.sign === 2 ? 1 : 0)) % 3) set(x, sy + 1, PAL.signInk);
     }
 
     // motion tracker held in front of him: case + antenna, a screen with a sweeping line and (signals) a blip
@@ -345,6 +356,12 @@
       rect(cx, cy, 2, 4, PAL.glass);
       rect(cx, cy, 2, 1, PAL.glassTop);
     }
+    if (p.sign) { // the reminder sign, held up beside him
+      rect(15, 3, 6, 4, PAL.sign);
+      rect(15, 6, 6, 1, PAL.signEdge);
+      for (let x = 16; x <= 19; x++) if ((x + (p.sign === 2 ? 1 : 0)) % 3) { set(x, 4, PAL.signInk); set(x, 5, (x % 2) ? PAL.signInk : PAL.sign); }
+      rect(16, 7, 1, 3, PAL.signEdge); // its stick
+    }
     if (p.tracker) {
       const tx = 9, ty = 10;
       rect(tx, ty, 5, 4, PAL.trkCase);
@@ -519,6 +536,8 @@
       case 'sleep': sheet(true); isFrog = false; break;
       case 'think': crane(); isFrog = false; break;
       case 'sip': if (p.cup === 'glass') cup(p.sipping); else envelope(p.sipping); isFrog = false; break;
+      case 'remind': if (p.legs === 'walkA' || p.legs === 'walkB') frog({ ...fo, hop: k === 1, lift: k === 1 ? 2 : 0 }); else { envelope(k === 1); isFrog = false; } break; // folds into a letter for you
+      case 'catch': frog({ eyes: 'wide', mouth: 'o' }); break;
       case 'cheer':
         teller(k === 1); isFrog = false;
         CONFETTI[k].forEach(([x, y, c]) => { if (!g[y][x]) set(x, y, c); });
@@ -1532,6 +1551,7 @@
         break;
       }
       case 'cheer': p.mode = 'stand'; p.tail = 'lash'; p.pitch = -0.25; delete p.breathe; break;
+      case 'catch': p.mode = 'rear'; p.jaw = 1; p.lift = 0.5; p.tail = 'lash'; break; // jaws open for whatever you're dragging over
       case 'rise': case 'look': // up on his hind legs, surveying: head turning up and down (or onto you), a sniff now and then
         p.mode = 'stand';
         p.pitch = [-0.25, 0.05, -0.1, 0.15][Math.floor(b.t / 1.1) % 4];
@@ -1835,8 +1855,9 @@
   }
 
   // ---------------------------------------------------------------- speech
-  function say(text, secs, cls = '') {
-    if (xenoOn() && !XENO_INFO.test(text)) return;
+  /** force: show it even for Xeno (who otherwise only shows bubbles that tell you something). */
+  function say(text, secs, cls = '', force = false) {
+    if (xenoOn() && !force && !XENO_INFO.test(text)) return;
     bubbleText = text;
     bubbleEl.textContent = text;
     bubbleEl.className = 'show ' + cls;
@@ -1856,7 +1877,7 @@
     b.t = 0;
     b.dur = dur;
     if (name !== 'walk' && name !== 'peek') b.trip = null; // anything else interrupts a trip
-    if (name !== 'pet' && name !== 'cheer') b.hop = 0;
+    if (name !== 'pet' && name !== 'cheer' && name !== 'remind') b.hop = 0;
   }
 
   // ---------------------------------------------------------------- monitor hopping
@@ -2071,6 +2092,7 @@
   function pet() {
     if (pomo.phase === 'awaiting' && desk) return desk.pomo('start'); // break's over: click = next focus
     if (asleep()) return wake();
+    if (alertUp) return alertDone(); // a reminder / alert was waiting for you: clicking him says you've seen it
     if (xenoOn() && offFloor()) { winding(0.2); return startHiss(true); } // poking him on the wall: hiss
     if (airborne() || b.state === 'waking') return;
     if (ccAlert) { ccAlert = null; say('go check on claude! ✻', 2); return setState('pet', 1.3); }
@@ -2378,6 +2400,14 @@
         b.hop = b.t < 0.36 ? Math.sin((b.t / 0.36) * Math.PI) * 14 : 0;
         if (b.t >= b.dur) { b.hop = 0; chooseNext(); }
         break;
+      case 'remind': { // walk out a little way toward the middle of the screen, then hop, sign up
+        if (b.t < REMIND_WALK && b.remindDir) b.fx = clamp(b.fx + b.remindDir * WALK_SPEED * 1.3 * dt, ...walkBounds());
+        const ht = b.t - REMIND_WALK;
+        b.hop = ht > 0 && ht < 0.7 ? Math.abs(Math.sin((ht / 0.35) * Math.PI)) * 10 : 0;
+        if (b.t >= b.dur) { b.hop = 0; chooseNext(); }
+        break;
+      }
+      case 'catch': if (b.t >= b.dur) { b.catching = false; chooseNext(); } break;
       case 'alert': // Claude Code needs you: little urgent hops
         b.hop = b.t < b.dur ? Math.abs(Math.sin(b.t * 7)) * 9 : 0;
         if (b.t >= b.dur) { b.hop = 0; chooseNext(); }
@@ -2601,6 +2631,16 @@
         p.eyes = 'wide';
         p.mouth = Math.floor(b.t / 0.3) % 2 ? 'o' : null;
         break;
+      case 'remind': { // walks out holding up a sign, then waves it at you
+        const walking = b.t < REMIND_WALK && b.remindDir;
+        if (walking) { const step = Math.floor(b.t / 0.16) % 2; p.legs = step ? 'walkA' : 'walkB'; p.bob = step; p.face = b.remindDir; }
+        p.arms = 'up';
+        p.sign = 1 + (Math.floor(now / 0.3) % 2);
+        p.eyes = walking ? 'open' : 'wide';
+        if (!walking && b.hop > 0) p.eyes = 'happy';
+        break;
+      }
+      case 'catch': p.arms = 'up'; p.eyes = 'wide'; p.mouth = 'o'; break; // something's being dragged over him
     }
     if (p.eyes === 'open' && now < blinkUntil) p.eyes = 'blink';
     // the Claude spark: while you're in the Claude app, or while he types along with Claude Code
@@ -2845,7 +2885,8 @@
     if (settings.muted || (!pomo.chime && !force)) return;
     try {
       audioCtx = audioCtx || new AudioContext();
-      const notes = kind === 'focus-done' ? [783.99, 659.25, 523.25] : kind === 'cc-needs' ? [659.25, 880, 659.25] : [523.25, 783.99];
+      const notes = kind === 'focus-done' ? [783.99, 659.25, 523.25] : kind === 'cc-needs' ? [659.25, 880, 659.25]
+        : kind === 'remind' ? [880, 1174.66, 880, 1174.66] : kind === 'ping' ? [1046.5] : [523.25, 783.99];
       notes.forEach((freq, i) => {
         const o = audioCtx.createOscillator();
         const g = audioCtx.createGain();
@@ -3240,6 +3281,7 @@
   /** Every frame: app reactions, Claude Code alerts, nudges. */
   function tickReactions() {
     if (hiddenByUser) return;
+    tickAlerts();
     if (!activity.reacted && now - activity.since >= 3) {
       if (!settings.reactToApps || now - activity.since > 20) activity.reacted = true; // too late, let it go
       else if (calm() && pomo.phase !== 'focus' && !ccAlert && !nudge) { activity.reacted = true; react(activity.kind); }
@@ -3255,6 +3297,10 @@
       }
     }
 
+    if (alertUp && hovering && !airborne()) { // hover: what was it again?
+      const t = `${alertUp.kind === 'remind' ? '⏰ ' : ''}${shortText(alertUp.text, 70)} · click ✓`;
+      if (t !== bubbleText) say(t, 0.6, alertUp.kind === 'remind' ? 'remind' : 'notify', true); else bubbleUntil = now + 0.6;
+    }
     if (nudge) {
       if (now > nudge.until) nudgeIgnored();
       else if (hovering && !airborne()) { const t = 'click me when done ✓'; if (t !== bubbleText) say(t, 0.6); else bubbleUntil = now + 0.6; }
@@ -3264,8 +3310,138 @@
     }
   }
 
+  // ---------------------------------------------------------------- desk tools: messages, reminders, dropped files
+  // Messages from scripts (/notify), reminders going off and "done!" feedback all come through here. One thing is
+  // shown at a time; reminders and alerts are sticky (he keeps reminding you, every 45 s for ten minutes, until you
+  // click him). During a call he shows only a "⏰" or "!", never the words: your screen might be shared.
+  const REMIND_WALK = 1.4; // seconds he walks out for, sign up, before waving it
+  const alertQ = [];       // waiting to be shown: { kind: 'notify' | 'remind', text, title, level, sound, sticky, id, late }
+  let alertUp = null;      // the sticky one nagging until you click him (with .next and .until)
+  let alertBusyUntil = 0;
+  const ALERT_BLOCK = new Set(['held', 'fall', 'leap', 'glide', 'zoom', 'scan', 'lfall', 'planefold', 'planeland', 'peek', 'burn', 'ventin', 'ventout', 'invent', 'ventrattle', 'edgepeek', 'remind', 'catch']);
+  const shortText = (s, n = 90) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  const alertFree = () => !drag && !ALERT_BLOCK.has(b.state);
+
+  /** Reminders and alerts go ahead of plain messages (which also wait while he naps). */
+  function queueAlert(a) {
+    const urgent = a.kind === 'remind' || a.level !== 'info';
+    const i = urgent ? alertQ.findIndex((x) => x.kind === 'notify' && x.level === 'info') : -1;
+    if (i >= 0) alertQ.splice(i, 0, a); else alertQ.push(a);
+    if (alertQ.length > 8) { const j = alertQ.findIndex((x) => x.kind === 'notify'); alertQ.splice(j >= 0 ? j : 0, 1); } // a flood: drop the oldest message
+  }
+  function onNotifyMsg(n) {
+    if (!n || typeof n.text !== 'string') return;
+    queueAlert({ kind: 'notify', ...n });
+  }
+  function onRemindMsg(r) {
+    if (!r || typeof r.text !== 'string') return;
+    queueAlert({ kind: 'remind', level: 'alert', sound: true, sticky: true, ...r });
+  }
+  function onRemindCancel(r) { // done or snoozed from his menu
+    if (alertUp && alertUp.id === r.id) { alertUp = null; hush(); }
+    const i = alertQ.findIndex((a) => a.id === r.id);
+    if (i >= 0) alertQ.splice(i, 1);
+  }
+
+  function tickAlerts() {
+    if (alertUp && now >= alertUp.next) {
+      if (now > alertUp.until) alertUp = null; // he stops nagging (a reminder stays under ⏰ in his menu)
+      else if (alertFree() && !asleep()) showAlert(alertUp, true);
+    }
+    if (!alertQ.length || now < alertBusyUntil) return;
+    const a = alertQ[0];
+    if (xenoOn() && b.state === 'invent') b.dur = Math.min(b.dur, b.t + 1.5); // he comes out of the ducts to tell you
+    if (asleep()) { if (a.kind === 'remind' || a.level !== 'info') wake(); return; } // plain messages wait till he's up
+    if (!alertFree()) return;
+    alertQ.shift();
+    showAlert(a, false);
+  }
+
+  function showAlert(a, again) {
+    if (inMeeting()) { // no words while you're on a call; the real thing once it's over
+      say(a.kind === 'remind' ? '⏰' : '!', 3, '', true);
+      if (a.sticky) alertUp = { ...a, next: now + 30, until: again ? alertUp.until : now + 600 };
+      else if (!again) { alertQ.unshift(a); alertBusyUntil = now + 20; }
+      return;
+    }
+    const room = xenoOn() ? 62 : 90; // his bubble has less headroom (longer text also gets a Windows notification)
+    const text = a.kind === 'remind' ? `⏰ ${a.late ? 'missed: ' : ''}${shortText(a.text, room - 12)}` : shortText(a.title ? `${a.title}: ${a.text}` : a.text, room);
+    const secs = clamp(3.5 + text.length * 0.06, 3.5, 9);
+    say(text, secs, a.kind === 'remind' ? 'remind' : a.level === 'info' ? 'notify' : 'notify urgent', true);
+    alertBusyUntil = now + secs + 0.6;
+    if (a.sound && !again) chime(a.kind === 'remind' ? 'remind' : 'cc-needs', true);
+    else if (a.sound && again && a.kind === 'remind') chime('ping', true);
+    if (a.sticky) alertUp = { ...a, next: now + 45, until: again && alertUp ? alertUp.until : now + 600 };
+    if (lifeBusy()) return; // an egg or a larva just shows the bubble
+    const wallXeno = xenoOn() && offFloor();
+    if (a.kind === 'remind') {
+      if (xenoOn()) { if (!wallXeno) setState('alert', 2.5); return; }
+      const wa = currentWa(), mid = wa.x + wa.width / 2;
+      b.remindDir = again || settings.stayPut || Math.abs(mid - b.fx) < 120 ? 0 : Math.sign(mid - b.fx);
+      setState('remind', REMIND_WALK + 2.6);
+    } else if (a.level === 'info') {
+      if (!xenoOn() && (calm() || b.state === 'cheer')) setState('wave', 2.2);
+    } else if (!wallXeno) setState('alert', 2.5);
+  }
+
+  /** You clicked him while something was waiting for you. */
+  function alertDone() {
+    const a = alertUp;
+    alertUp = null;
+    if (a.kind === 'remind' && desk && desk.remindAck) desk.remindAck(a.id);
+    say('✓', 1.2, '', true);
+    if (airborne() || lifeBusy()) return;
+    if (xenoOn()) { if (!offFloor()) setState('pet', 1); } else setState('cheer', 1.2);
+  }
+
+  /** Something you asked for got done (a note saved, a reminder set, files zipped…) or didn't. */
+  function onCaptured(c) {
+    if (!c || typeof c.label !== 'string' || hiddenByUser) return;
+    say(c.label, c.kind === 'busy' ? 6 : 2.4, c.kind === 'error' ? 'notify urgent' : '', true);
+    alertBusyUntil = Math.max(alertBusyUntil, now + 2);
+    if (c.kind === 'busy' || c.kind === 'copy' || lifeBusy() || !alertFree() || asleep() || airborne()) return;
+    if (xenoOn()) { setState('pet', 0.9); xs.chitter(); } // a snap of the inner jaw: got it
+    else setState('cheer', 1.2);
+  }
+
+  // Files dragged onto him: he opens up to catch them (only while they're over his actual pixels, since the window
+  // only takes the mouse there), and dropping them pops up what he can do with them (main's drop menu).
+  function startCatch() {
+    b.catching = true;
+    if (!alertFree() || asleep() || lifeBusy() || airborne() || (xenoOn() && offFloor())) return;
+    setState('catch', 30);
+  }
+  function endCatch() {
+    if (!b.catching) return;
+    b.catching = false;
+    if (b.state === 'catch') chooseNext();
+  }
+  document.addEventListener('dragover', (e) => {
+    e.preventDefault(); // (without this, a file dropped on the window would replace the page)
+    const over = !hiddenByUser && overBuddy(e.clientX, e.clientY);
+    if (e.dataTransfer) e.dataTransfer.dropEffect = over ? 'copy' : 'none';
+    if (over && !b.catching) startCatch(); else if (!over && b.catching) endCatch();
+  });
+  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) endCatch(); });
+  document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const over = b.catching || overBuddy(e.clientX, e.clientY);
+    endCatch();
+    if (!over || !desk || !desk.dropFiles || !e.dataTransfer) return;
+    if (desk.dropFiles(Array.from(e.dataTransfer.files || []))) {
+      if (xenoOn()) { if (!offFloor() && !lifeBusy()) setState('pet', 0.9); xs.chitter(); } // eaten
+      else if (!lifeBusy()) setState('cheer', 1.2);
+    }
+  });
+  // middle-click him: quick note
+  canvas.addEventListener('auxclick', (e) => { if (e.button === 1 && overBuddy(e.clientX, e.clientY) && desk && desk.capture) desk.capture(); });
+
   // ---------------------------------------------------------------- desktop feeds
   if (desk) {
+    if (desk.onNotify) desk.onNotify(onNotifyMsg);
+    if (desk.onRemind) desk.onRemind(onRemindMsg);
+    if (desk.onRemindCancel) desk.onRemindCancel(onRemindCancel);
+    if (desk.onCaptured) desk.onCaptured(onCaptured);
     desk.onIdle((s) => { // every 2 s
       idleSeconds = s;
       if (s < 120) { activeSec += 2; waterSec += 2; }

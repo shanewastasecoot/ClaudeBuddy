@@ -110,8 +110,50 @@ A little pixel-art guy who hangs out on top of your taskbar.
 - Menu → **Mute all sounds** silences everything he plays (tracker beeps, Claude Code chime, pomodoro chime and
   its notification sound); the individual sound switches keep their values for when you unmute.
 - Naps after 5 minutes (not during a focus session or break) of no keyboard/mouse (or a locked screen) and greets you when you're back.
-- **Right-click** him (or the tray icon) for: Say hi, Take a nap / Wake up, Visit the other screen, Stay put, Nap when I'm away,
+- **Right-click** him (or the tray icon) for: the desk tools (below), Say hi, Take a nap / Wake up, Visit the other screen, Stay put, Nap when I'm away,
   Start with Windows, Hide, Quit. Clicking the tray icon hides/shows him.
+
+## Desk tools
+
+He's also a small toolbox. Everything below is in his right-click menu (and the tray's).
+
+- **Quick capture** (**Ctrl+Alt+N**, or middle-click him): a little box pops up over him. Type a note and press Enter
+  and it's added to your **inbox**, a markdown file (`Documents\Buddy Inbox.md` by default; menu → **Inbox** to open it
+  or pick another file) as a `- [ ]` task line with the time. Shift+Enter for a new line, Esc to close.
+- **Reminders** (**Ctrl+Alt+R** opens the box with "remind me " already typed): start a capture with "remind me" and
+  the line under the box shows exactly when it'll go off before you press Enter. He understands things like
+  *remind me in 20 min to check the oven*, *remind me at 3 to call the vendor* ("at 3" means the next 3 o'clock),
+  *tomorrow 9am standup notes*, *on friday at 4:30pm submit timesheet*, *next monday renew the cert*, *tonight*,
+  *this afternoon*, *noon*, *in half an hour*. When one goes off he **walks out holding up a sign** (Kami folds into
+  a letter, Xeno rears up), chimes, shows it in his bubble and pops a Windows notification, then keeps reminding you
+  every 45 s for ten minutes until you **click him**. Menu → **⏰ (the reminder)** → Done or Snooze 5/10/30/60 min;
+  menu → **Reminders** lists what's coming (delete any). They're saved, so they survive a restart, and any that went
+  off while he wasn't running show up as "missed" when he starts.
+- **Clipboard history** (**Ctrl+Alt+V**, or menu → **Clipboard**): the last 10 things you copied; pick one to put it
+  back on the clipboard. Kept in memory only (never written to disk, gone when he quits), and anything a password
+  manager marks as private (the same flags Windows' own clipboard history respects) is skipped. Menu → Clear.
+- **Drop files on him**: drag files onto him and he opens up to catch them (Xeno opens his jaws). Let go for a menu:
+  **Copy path(s)**, **Zip it** (next to the file), **Move to folder…** (it remembers the last folder as a one-click
+  **Move to …**), **Add to inbox** (as links) or **Show in folder**.
+- **Messages from anything** — `POST http://127.0.0.1:47823/notify` and he says it:
+  ```
+  curl -d "backup finished" http://127.0.0.1:47823/notify
+  curl -H "Content-Type: application/json" -d "{\"text\":\"disk at 95%\",\"title\":\"NAS\",\"level\":\"alert\"}" http://127.0.0.1:47823/notify
+  Invoke-RestMethod -Method Post -Uri http://127.0.0.1:47823/notify -Body 'build passed'
+  ```
+  JSON fields: `text` (required, up to 280 characters), `title`, `level` (`info` waves; `warn` an urgent hop; `alert`
+  also chimes and keeps nudging until you click him), `sound`, `sticky` (keep nudging), `toast` (a Windows
+  notification: on by default for alerts, long messages, or while he's hidden), `source`. Plain text works too. One
+  message at a time, reminders and alerts first; plain messages wait while he naps. Menu → **Recent notifications**
+  shows the last ten (click to copy).
+  Also `POST /remind` (`in 10 min check the build`, or `{"text": "standup", "at": "2026-12-08T09:00"}`; replies
+  with when) and `POST /note` (adds a line to the inbox).
+  Only programs on your own machine can reach it, and requests from web pages (anything sending an `Origin` header)
+  are refused, so a website can't make him talk. At most 20 requests per 10 s.
+- **On a call** he shows only "⏰" or "!", never the words (your screen might be shared), and says the rest once
+  the call's over.
+- Menu → **Reactions & reminders → Desk tools**: hotkeys on/off (on some keyboards Ctrl+Alt is AltGr, so turn them off
+  if they get in the way of typing), clipboard history on/off, Windows notifications on/off.
 
 ## How it's built
 
@@ -228,6 +270,21 @@ A little pixel-art guy who hangs out on top of your taskbar.
   Page side: `onCaretaker`, `startScan`, `startPatrol`, states `track` / `patrol` / `scan`, pose parts `tracker`,
   `pod`. Fake a console with a script that POSTs those two endpoints.
 - Nudges: `activeSec` / `waterSec` counted in `onIdle`; `startNudge`, `nudgeDone`, `nudgeIgnored`.
+- Desk tools: the plain logic is `electron/desk.cjs` (no Electron, testable with Node): `parseReminder` / `whenLabel`,
+  `readNotify` (what `/notify` accepts), `limiter`, `appendInbox` / `inboxEntry` / `fileLink`, `moveInto` /
+  `uniquePath` / `zipTarget` / `ZIP_PS` (zipping runs `Compress-Archive` with the paths passed as JSON in an environment
+  variable, never pasted into the script), `menuLabel`, `pushHistory`. `main.cjs` "desk tools" section: `/notify`,
+  `/remind`, `/note` (`httpNotify` / `httpRemind` / `httpNote`, `fromBrowser`, `httpLimit`), reminders in
+  `settings.reminders` (`addReminder`, `remindTick` every second once the page is ready, `firing` for the ones going
+  off, marked `fired` until settled, `settleReminder` for Done / snooze), `toast`, the inbox (`inboxPath`,
+  `openInbox`, `chooseInbox`), quick capture (`openCapture`, `capturePreview`, `capture.html` +
+  `capture-preload.cjs`: parse / save / cancel only), clipboard history (`clipTick` every 750 ms, `clipExcluded`,
+  `clipItems`), dropped files (`dropMenu`, `moveFiles`, `zipFiles`, `popupAtCursor`), hotkeys (`applyHotkeys`, setting
+  `hotkeys`), menus (`deskMenu`, `deskSettingsMenu`). The main window refuses navigation, so a stray drop can't replace
+  him. Page side (`buddy.js` "desk tools"): `alertQ` / `queueAlert` / `tickAlerts` / `showAlert` / `alertUp`
+  (sticky) / `alertDone` (clicking him), `onCaptured` (the "noted ✓" feedback), state `remind` (pose part `sign`;
+  Kami's `envelope`), file catching (`dragover` / `drop` → `desk.dropFiles`, which gets real paths with
+  `webUtils.getPathForFile` in the preload; state `catch`), `say(…, force)` lets these through Xeno's silence.
   `BUDDY_TEST=nudge` = stretch at 8 s, fake Claude Code alert at 24 s, water at 40 s.
 - Hide/Show never calls `win.hide()`: a transparent window that's been hidden (especially overnight/through sleep) can
   come back blank while he keeps walking invisibly. Instead `toggleVisible` sends `buddy:visible`, the page hides its

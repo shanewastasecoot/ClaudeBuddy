@@ -9,11 +9,12 @@
  * Also owns: settings file, tray icon + menu, right-click menu, system idle time
  * (so he naps when you step away), monitor layout, and "start with Windows".
  */
-const { app, BrowserWindow, Tray, Menu, Notification, powerMonitor, ipcMain, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, powerMonitor, ipcMain, nativeImage, screen, globalShortcut, clipboard, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const { spawn } = require('child_process');
+const desk = require('./desk.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const WIN_W = 160; // keep in sync with buddy.js
@@ -29,6 +30,13 @@ const DEFAULTS = {
   xenoEgg: false, // Xeno starts each launch as an egg (his life cycle; see buddy.js)
   hugMinutes: 5,  // how long the clinger rides your cursor: 1 | 5 | 10
   xenoNoises: true, // Xeno's ambient noises: chittering, breathing when you're close, clanking about in the vents
+  // desk tools
+  reminders: [],      // [{ id, at (ms), text, created }]: kept across restarts; missed ones fire when he starts up
+  inboxFile: null,    // where quick notes go (null: Documents\Buddy Inbox.md)
+  dropFolder: null,   // the last folder you moved dropped files to ("Move to <it>" in the drop menu)
+  hotkeys: true,      // Ctrl+Alt+N quick note, Ctrl+Alt+R reminder, Ctrl+Alt+V clipboard history
+  clipHistory: true,  // remember the last 10 things you copied (in memory only, never saved)
+  notifyToasts: true, // Windows notifications for reminders, /notify alerts and long messages
   life: null,     // where his life cycle is, so a restart picks it up: { stage: 'egg' | 'hug', left: seconds }
 };
 const CHARACTERS = [['claude', 'Claude (the crab)'], ['wick', 'Wick (the flame)'], ['kami', 'Kami (the paper frog)'], ['xeno', 'Xeno (the alien)']];
@@ -98,6 +106,8 @@ function applyLoginItem() {
 function setSetting(key, value) {
   settings[key] = typeof value === 'number' ? value : !!value;
   if (key === 'startAtLogin') applyLoginItem();
+  if (key === 'hotkeys') applyHotkeys();
+  if (key === 'clipHistory' && !settings.clipHistory) { clipHist = []; clipLast = null; }
   saveSettings();
   refreshMenus();
   send('buddy:command', { type: 'settings', settings: pageSettings() });
@@ -439,9 +449,35 @@ function reply(res, code, obj) {
   res.end(obj ? JSON.stringify(obj) : '');
 }
 
+/** The raw body (capped), for endpoints that take plain text as well as JSON. */
+function readBody(req, cb) {
+  let body = '';
+  req.setEncoding('utf8');
+  req.on('data', (c) => {
+    body += c;
+    if (body.length > 64 * 1024) { body = ''; req.destroy(); }
+  });
+  req.on('end', () => cb(body));
+}
+
+/**
+ * Anything with an Origin (or Sec-Fetch-Site) header came from a web page: a site you visit could otherwise POST to
+ * localhost and make him say things, or write in your inbox. Scripts and curl don't send them.
+ */
+const fromBrowser = (req) => !!(req.headers.origin || req.headers['sec-fetch-site']);
+
 function startClaudeCodeListener() {
   const server = http.createServer((req, res) => {
     if (req.method !== 'POST') return reply(res, 404);
+    // desk tools: anything on your machine can make him speak up, set a reminder or add to the inbox
+    if (req.url === '/notify' || req.url === '/remind' || req.url === '/note') {
+      if (fromBrowser(req)) return reply(res, 403, { ok: false, error: 'not from a browser' });
+      if (!httpLimit()) return reply(res, 429, { ok: false, error: 'slow down' });
+      return readBody(req, (body) => {
+        const out = req.url === '/notify' ? httpNotify(body) : req.url === '/remind' ? httpRemind(body) : httpNote(body);
+        reply(res, out.ok ? (req.url === '/notify' ? 202 : 200) : 400, out);
+      });
+    }
     if (req.url === '/claude-code') {
       return readJson(req, (data) => {
         reply(res, 204);
@@ -461,6 +497,366 @@ function startClaudeCodeListener() {
   server.listen(CC_PORT, '127.0.0.1');
 }
 
+// ------------------------------------------------------------------ desk tools
+// Things he does for you: speaks up when a script POSTs to /notify, keeps reminders ("remind me at 3 to…"), takes
+// quick notes into a markdown inbox, remembers what you copied, and does something with files dropped on him.
+const httpLimit = desk.limiter(20, 10000);
+const recentNotes = []; // the last few /notify messages, for the menu (memory only)
+let pageReady = false;  // reminders wait for the page, so a missed one isn't fired into the void at start-up
+const firing = new Map(); // reminders that have gone off and are waiting for you to click him: id -> { id, text }
+
+/** A Windows notification. sound: let Windows play its sound (when he can't make his own: hidden, or muted page). */
+function toast(title, body, sound = false) {
+  if (!settings.notifyToasts) return;
+  try {
+    if (Notification.isSupported()) new Notification({ title, body, silent: !sound || settings.muted }).show();
+  } catch { /* he still tells you himself */ }
+}
+const timeShort = (t) => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+function onNotify(n) {
+  recentNotes.unshift({ ...n, t: Date.now() });
+  if (recentNotes.length > 15) recentNotes.length = 15;
+  // a Windows notification too: when asked, for alerts, for anything too long for his bubble, or while he's hidden
+  if (n.toast ?? (n.level === 'alert' || n.text.length > 90 || hidden)) toast(n.title || n.source || 'Claude Buddy', n.text, n.sound && hidden);
+  send('buddy:notify', n);
+  refreshMenus();
+}
+function httpNotify(body) {
+  const n = desk.readNotify(body);
+  if (n.error) return { ok: false, error: n.error };
+  onNotify(n);
+  return { ok: true };
+}
+
+// ---- reminders
+const reminders = () => (Array.isArray(settings.reminders) ? settings.reminders : []).filter((r) => r && Number.isFinite(r.at) && typeof r.text === 'string');
+function addReminder(at, text) {
+  const r = { id: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: +at, text: desk.clean(text, 200) || 'Reminder', created: Date.now() };
+  settings.reminders = [...reminders(), r].sort((a, b) => a.at - b.at);
+  saveSettings();
+  refreshMenus();
+  return r;
+}
+function removeReminder(id) {
+  settings.reminders = reminders().filter((r) => r.id !== id);
+  saveSettings();
+  refreshMenus();
+}
+/**
+ * Every second: anything due goes off (late = it was missed while he wasn't running). One that's gone off stays
+ * saved (marked fired) until you click him or pick Done, so quitting mid-nag doesn't lose it: it goes off again
+ * next time he starts.
+ */
+function remindTick() {
+  if (!pageReady) return;
+  const t = Date.now();
+  let changed = false;
+  for (const r of reminders()) {
+    if (r.at > t || firing.has(r.id)) continue;
+    const late = r.fired || t - r.at > 120000;
+    r.fired = true;
+    changed = true;
+    firing.set(r.id, { id: r.id, text: r.text });
+    send('buddy:remind', { id: r.id, text: r.text, late });
+    toast(late ? '⏰ Missed reminder' : '⏰ Reminder', r.text, hidden);
+  }
+  if (changed) { saveSettings(); refreshMenus(); }
+}
+/** Done with a reminder that went off (from his menu, or you clicked him), or snooze it for some minutes. */
+function settleReminder(id, snoozeMin) {
+  const r = firing.get(id);
+  if (!r) return;
+  firing.delete(id);
+  removeReminder(id);
+  send('buddy:remind-cancel', { id });
+  if (snoozeMin) {
+    addReminder(Date.now() + snoozeMin * 60000, r.text);
+    send('buddy:captured', { kind: 'reminder', label: `⏰ snoozed ${snoozeMin} min ✓` });
+  }
+  refreshMenus();
+}
+/** /remind: { text: "in 10 min check the build" } or plain text; or { text, at: ISO time or ms }. */
+function httpRemind(body) {
+  let d = null;
+  if (/^\s*\{/.test(body)) { try { d = JSON.parse(body); } catch { return { ok: false, error: 'bad JSON' }; } } else d = { text: body };
+  const text = desk.clean(d && d.text, 300);
+  if (!text) return { ok: false, error: 'send text, e.g. "in 20 min check the build"' };
+  let at, what;
+  if (d.at != null) {
+    at = new Date(typeof d.at === 'number' ? d.at : String(d.at));
+    if (!Number.isFinite(+at) || at <= Date.now()) return { ok: false, error: '"at" must be a time in the future' };
+    what = text;
+  } else {
+    const r = desk.parseReminder(text);
+    if (r.error) return { ok: false, error: r.error };
+    at = r.at; what = r.what;
+  }
+  const r = addReminder(at, what);
+  send('buddy:captured', { kind: 'reminder', label: `⏰ ${desk.whenLabel(at)} ✓` });
+  return { ok: true, id: r.id, at: new Date(r.at).toISOString(), label: desk.whenLabel(at), text: r.text };
+}
+
+// ---- the inbox
+const inboxPath = () => settings.inboxFile || path.join(app.getPath('documents'), 'Buddy Inbox.md');
+function addToInbox(text) {
+  desk.appendInbox(inboxPath(), text);
+}
+function httpNote(body) {
+  let text = body;
+  if (/^\s*\{/.test(body)) { try { text = (JSON.parse(body) || {}).text; } catch { return { ok: false, error: 'bad JSON' }; } }
+  text = String(text ?? '').replace(/\r/g, '').trim().slice(0, 4000);
+  if (!text) return { ok: false, error: 'send text' };
+  try { addToInbox(text); } catch (e) { return { ok: false, error: `couldn't write the inbox (${e.code || e.message})` }; }
+  send('buddy:captured', { kind: 'note', label: 'noted ✓' });
+  return { ok: true, file: inboxPath() };
+}
+function openInbox() {
+  try { if (!fs.existsSync(inboxPath())) { fs.mkdirSync(path.dirname(inboxPath()), { recursive: true }); fs.writeFileSync(inboxPath(), '# Buddy Inbox\n\n'); } } catch { /* opening will say */ }
+  shell.openPath(inboxPath());
+}
+async function chooseInbox() {
+  const r = await dialog.showSaveDialog({ title: 'Where should quick notes go?', defaultPath: inboxPath(), buttonLabel: 'Use this file', filters: [{ name: 'Markdown', extensions: ['md', 'txt'] }] });
+  if (r.canceled || !r.filePath) return;
+  settings.inboxFile = r.filePath;
+  saveSettings();
+  refreshMenus();
+}
+
+// ---- quick capture: one box for notes and reminders (capture.html)
+let capWin = null;
+const CAP_W = 420, CAP_H = 190;
+function openCapture(prefill = '') {
+  if (capWin && !capWin.isDestroyed()) {
+    capWin.show(); capWin.focus();
+    capWin.webContents.send('capture:init', { text: prefill });
+    return;
+  }
+  const near = win && !hidden ? win.getBounds() : null;
+  const wa = (near ? screen.getDisplayMatching(near) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())).workArea;
+  // just above him if he's out; otherwise a third of the way down the screen with your cursor
+  let x = near ? near.x + near.width / 2 - CAP_W / 2 : wa.x + (wa.width - CAP_W) / 2;
+  let y = near ? near.y + near.height - 96 - CAP_H : wa.y + wa.height * 0.3;
+  x = Math.round(Math.min(Math.max(x, wa.x), wa.x + wa.width - CAP_W));
+  y = Math.round(Math.min(Math.max(y, wa.y), wa.y + wa.height - CAP_H));
+  capWin = new BrowserWindow({
+    x, y, width: CAP_W, height: CAP_H,
+    frame: false, transparent: true, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+    skipTaskbar: true, hasShadow: false, show: false,
+    title: 'Claude Buddy', // the activity watcher treats it as his own window
+    webPreferences: { preload: path.join(__dirname, 'capture-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  capWin.setAlwaysOnTop(true, 'floating');
+  capWin.setMenu(null);
+  capWin.webContents.on('will-navigate', (e) => e.preventDefault());
+  capWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  capWin.loadFile(path.join(ROOT, 'capture.html'));
+  capWin.once('ready-to-show', () => {
+    if (!capWin) return;
+    capWin.show(); capWin.focus();
+    capWin.webContents.send('capture:init', { text: prefill });
+  });
+  capWin.on('closed', () => { capWin = null; });
+}
+function closeCapture() {
+  if (capWin && !capWin.isDestroyed()) capWin.destroy();
+  capWin = null;
+}
+/** What the box would do with this text: { kind: empty | note | reminder | need-time, label }. */
+function capturePreview(text) {
+  const t = String(text || '').trim();
+  if (!t) return { kind: 'empty', label: '' };
+  if (desk.isReminder(t)) {
+    const r = desk.parseReminder(t);
+    return r.error ? { kind: 'need-time', label: `⏰ ${r.error}` } : { kind: 'reminder', label: `⏰ ${r.label} — ${r.what}`, r };
+  }
+  return { kind: 'note', label: `📝 Adds to ${path.basename(inboxPath())}` };
+}
+
+// ---- clipboard history: the last 10 things you copied, in memory only. Anything a password manager marks as
+// not-for-history (the flags Windows' own clipboard history honours) is skipped.
+let clipHist = [], clipLast = null;
+function clipExcluded() {
+  try {
+    if (clipboard.readBuffer('ExcludeClipboardContentFromMonitorProcessing').length) return true;
+    const c = clipboard.readBuffer('CanIncludeInClipboardHistory');
+    if (c.length >= 4 && c.readUInt32LE(0) === 0) return true;
+  } catch { /* format not available here */ }
+  return false;
+}
+function clipTick() {
+  if (!settings.clipHistory) return;
+  let t;
+  try { t = clipboard.readText(); } catch { return; }
+  if (t === clipLast) return;
+  clipLast = t;
+  if (!t || !t.trim() || t.length > 20000 || clipExcluded()) return;
+  clipHist = desk.pushHistory(clipHist, t, 10);
+  refreshMenus();
+}
+function clipItems() {
+  if (!settings.clipHistory) return [{ label: 'Clipboard history is off (Reactions & reminders → Desk tools)', enabled: false }];
+  return [
+    ...(clipHist.length ? clipHist.map((t) => ({
+      label: desk.menuLabel(t),
+      click: () => {
+        clipboard.writeText(t);
+        clipLast = t;
+        clipHist = desk.pushHistory(clipHist, t, 10);
+        send('buddy:captured', { kind: 'copy', label: 'copied ✓' });
+        refreshMenus();
+      },
+    })) : [{ label: '(nothing copied yet)', enabled: false }]),
+    { type: 'separator' },
+    { label: 'Clear clipboard history', enabled: clipHist.length > 0, click: () => { clipHist = []; refreshMenus(); } },
+  ];
+}
+
+// ---- files dropped on him
+function dropMenu(paths) {
+  const one = paths.length === 1, name = one ? path.basename(paths[0]) : `${paths.length} items`;
+  const said = (label) => send('buddy:captured', { kind: 'file', label });
+  const keep = settings.dropFolder && fs.existsSync(settings.dropFolder) ? settings.dropFolder : null;
+  return [
+    { label: desk.menuLabel(name, 40), enabled: false },
+    { type: 'separator' },
+    { label: one ? 'Copy path' : 'Copy paths', click: () => { clipboard.writeText(paths.join('\r\n')); said(one ? 'path copied ✓' : `${paths.length} paths copied ✓`); } },
+    { label: one ? 'Zip it' : 'Zip them', click: () => zipFiles(paths) },
+    ...(keep ? [{ label: `Move to ${desk.menuLabel(path.basename(keep) || keep, 30)}`, click: () => moveFiles(paths, keep) }] : []),
+    {
+      label: 'Move to folder…',
+      click: async () => {
+        const r = await dialog.showOpenDialog({ title: 'Move to…', defaultPath: keep || path.dirname(paths[0]), properties: ['openDirectory', 'createDirectory'] });
+        if (r.canceled || !r.filePaths[0]) return;
+        settings.dropFolder = r.filePaths[0];
+        saveSettings();
+        moveFiles(paths, r.filePaths[0]);
+      },
+    },
+    { label: 'Add to inbox', click: () => { try { addToInbox(paths.map(desk.fileLink).join('\n')); said('in the inbox ✓'); } catch { said("couldn't write the inbox ✗"); } } },
+    { label: 'Show in folder', click: () => shell.showItemInFolder(paths[0]) },
+  ];
+}
+function moveFiles(paths, dir) {
+  try {
+    const done = desk.moveInto(paths, dir);
+    send('buddy:captured', { kind: 'file', label: `moved ${done.length} ✓` });
+  } catch (e) {
+    send('buddy:captured', { kind: 'error', label: `couldn't move that (${e.code || 'error'}) ✗` });
+  }
+}
+function zipFiles(paths) {
+  if (process.platform !== 'win32') return send('buddy:captured', { kind: 'error', label: 'zipping needs Windows ✗' });
+  const dest = desk.zipTarget(paths);
+  send('buddy:captured', { kind: 'busy', label: 'zipping… ✓' });
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', desk.ZIP_PS], {
+    env: { ...process.env, BUDDY_ZIP: JSON.stringify({ paths, dest }) }, windowsHide: true,
+  });
+  ps.on('error', () => send('buddy:captured', { kind: 'error', label: "couldn't zip that ✗" }));
+  ps.on('close', (code) => send('buddy:captured', code === 0
+    ? { kind: 'file', label: `zipped ✓ ${path.basename(dest)}` } : { kind: 'error', label: "couldn't zip that ✗" }));
+}
+
+/** A menu at the cursor (hotkeys, dropped files). Windows popups only dismiss properly when their window can take focus. */
+function popupAtCursor(template) {
+  if (!win || win.isDestroyed()) return;
+  const p = screen.getCursorScreenPoint(), b = win.getBounds();
+  win.setFocusable(true);
+  win.focus();
+  Menu.buildFromTemplate(template).popup({
+    window: win, x: p.x - b.x, y: p.y - b.y,
+    callback: () => { if (win && !win.isDestroyed()) win.setFocusable(false); },
+  });
+}
+
+// ---- global hotkeys
+const hk = (k) => `CommandOrControl+Alt+${k}`;
+const HOTKEYS = { N: () => openCapture(''), R: () => openCapture('remind me '), V: () => popupAtCursor(clipItems()) };
+let hotkeyOk = {};
+function applyHotkeys() {
+  globalShortcut.unregisterAll();
+  hotkeyOk = {};
+  if (!settings.hotkeys) return;
+  for (const [k, fn] of Object.entries(HOTKEYS)) {
+    try { hotkeyOk[k] = globalShortcut.register(hk(k), fn); } catch { hotkeyOk[k] = false; } // another app has it
+  }
+}
+/** Shown next to a menu item (not registered by the menu: globalShortcut owns it). */
+const hkLabel = (k) => (settings.hotkeys && hotkeyOk[k] ? { accelerator: hk(k), registerAccelerator: false } : {});
+
+function deskMenu() {
+  const upcoming = reminders().filter((r) => !firing.has(r.id));
+  const nowD = new Date();
+  return [
+    ...[...firing.values()].map((r) => ({
+      label: `⏰ ${desk.menuLabel(r.text, 36)}`,
+      submenu: [
+        { label: 'Done', click: () => settleReminder(r.id) },
+        { type: 'separator' },
+        ...[[5, 'Snooze 5 min'], [10, 'Snooze 10 min'], [30, 'Snooze 30 min'], [60, 'Snooze 1 hour']].map(([m, label]) => ({ label, click: () => settleReminder(r.id, m) })),
+      ],
+    })),
+    { label: 'Quick note…', ...hkLabel('N'), click: () => openCapture('') },
+    { label: 'Remind me…', ...hkLabel('R'), click: () => openCapture('remind me ') },
+    {
+      label: upcoming.length ? `Reminders (${upcoming.length})` : 'Reminders',
+      submenu: upcoming.length
+        ? [
+          ...upcoming.slice(0, 15).map((r) => ({
+            label: `${desk.whenLabel(new Date(r.at), nowD, true)} — ${desk.menuLabel(r.text, 34)}`,
+            submenu: [{ label: 'Delete', click: () => removeReminder(r.id) }],
+          })),
+          { type: 'separator' },
+          { label: 'Delete all', click: () => { settings.reminders = []; saveSettings(); refreshMenus(); } },
+        ]
+        : [{ label: 'None set: try “remind me in 20 min to…”', enabled: false }],
+    },
+    { label: 'Clipboard', ...hkLabel('V'), submenu: clipItems() },
+    {
+      label: 'Inbox',
+      submenu: [
+        { label: 'Open inbox', click: openInbox },
+        { label: 'Show in folder', click: () => (fs.existsSync(inboxPath()) ? shell.showItemInFolder(inboxPath()) : shell.openPath(path.dirname(inboxPath()))) },
+        { label: 'Change inbox file…', click: chooseInbox },
+        { type: 'separator' },
+        { label: desk.menuLabel(inboxPath(), 60), enabled: false },
+      ],
+    },
+    ...(recentNotes.length
+      ? [{
+        label: 'Recent notifications',
+        submenu: [
+          ...recentNotes.slice(0, 10).map((n) => ({
+            label: `${timeShort(n.t)}  ${desk.menuLabel(n.title ? `${n.title}: ${n.text}` : n.text, 46)}`,
+            toolTip: n.text, click: () => clipboard.writeText(n.text),
+          })),
+          { type: 'separator' },
+          { label: '(click one to copy it)', enabled: false },
+        ],
+      }]
+      : []),
+  ];
+}
+
+function deskSettingsMenu() {
+  const taken = settings.hotkeys && Object.values(hotkeyOk).some((v) => v === false);
+  return {
+    label: 'Desk tools',
+    submenu: [
+      { label: `Hotkeys: Ctrl+Alt+N note, R reminder, V clipboard${taken ? ' (some are in use by another app)' : ''}`, type: 'checkbox', checked: !!settings.hotkeys, click: (i) => setSetting('hotkeys', i.checked) },
+      { label: 'Clipboard history (kept in memory only)', type: 'checkbox', checked: !!settings.clipHistory, click: (i) => setSetting('clipHistory', i.checked) },
+      { label: 'Windows notifications for reminders and alerts', type: 'checkbox', checked: !!settings.notifyToasts, click: (i) => setSetting('notifyToasts', i.checked) },
+    ],
+  };
+}
+
+function startDeskTools() {
+  applyHotkeys();
+  setInterval(remindTick, 1000);
+  setInterval(clipTick, 750);
+  try { clipLast = clipboard.readText(); } catch { /* fine */ } // whatever's on it at start isn't something you just copied
+}
+
 function reactionsMenu() {
   const radio = (key, values) => values.map((m) => ({
     label: m ? `Every ${m} min` : 'Off', type: 'radio', checked: settings[key] === m, click: () => setSetting(key, m),
@@ -477,6 +873,8 @@ function reactionsMenu() {
       { type: 'separator' },
       { label: `CA/RE/TKR link${caretaker.connected ? ' (connected)' : ''}`, type: 'checkbox', checked: settings.caretakerLink, click: (i) => setSetting('caretakerLink', i.checked) },
       { label: 'Motion tracker beeps', type: 'checkbox', checked: settings.trackerBeeps, click: (i) => setSetting('trackerBeeps', i.checked) },
+      { type: 'separator' },
+      deskSettingsMenu(),
     ],
   };
 }
@@ -524,6 +922,8 @@ function menuTemplate() {
   const visible = win && !hidden;
   return [
     ...pomoMenu(),
+    { type: 'separator' },
+    ...deskMenu(),
     { type: 'separator' },
     { label: 'Say hi', enabled: !!visible, click: () => send('buddy:command', { type: 'wave' }) },
     ...(pageSettings().character === 'wick'
@@ -783,6 +1183,8 @@ function createWindow() {
     });
   }
   Menu.setApplicationMenu(null);
+  win.webContents.on('will-navigate', (e) => e.preventDefault()); // a file dropped on the window must never replace him
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.loadFile(path.join(ROOT, 'index.html'));
   startCursorWatch();
   win.on('closed', () => {
@@ -928,7 +1330,7 @@ function wireIpc() {
     // setBounds (not setPosition) so crossing monitors with different scaling can't resize us.
     if (win) win.setBounds({ x: Math.round(x), y: Math.round(y), width: WIN_W, height: WIN_H });
   });
-  ipcMain.on('buddy:ready', () => win && win.showInactive());
+  ipcMain.on('buddy:ready', () => { if (win) win.showInactive(); pageReady = true; });
   ipcMain.on('buddy:log', (_e, m) => inputLog(`page: ${String(m).slice(0, 300)}`)); // BUDDY_DEBUG only
   ipcMain.on('buddy:ignore', (_e, ignore) => {
     if (!win || hidden) return; // while hidden every click passes through
@@ -968,6 +1370,38 @@ function wireIpc() {
     closeNote();
   });
   ipcMain.on('buddy:pomo-action', (_e, action) => pomoAction(action));
+  // desk tools
+  ipcMain.handle('capture:parse', (e, text) => {
+    if (!capWin || e.sender !== capWin.webContents) return { kind: 'empty', label: '' };
+    const { r, ...shown } = capturePreview(text);
+    return shown;
+  });
+  ipcMain.on('capture:save', (e, text) => {
+    if (!capWin || e.sender !== capWin.webContents) return;
+    const pv = capturePreview(text);
+    if (pv.kind === 'empty') return closeCapture();
+    if (pv.kind === 'need-time') return capWin.webContents.send('capture:error', pv.label);
+    try {
+      if (pv.kind === 'reminder') {
+        addReminder(pv.r.at, pv.r.what);
+        send('buddy:captured', { kind: 'reminder', label: `⏰ ${pv.r.label} ✓` });
+      } else {
+        addToInbox(String(text).trim());
+        send('buddy:captured', { kind: 'note', label: 'noted ✓' });
+      }
+      closeCapture();
+    } catch (err) {
+      capWin.webContents.send('capture:error', `Couldn't save: ${err.code || err.message}`);
+    }
+  });
+  ipcMain.on('capture:cancel', (e) => { if (capWin && e.sender === capWin.webContents) closeCapture(); });
+  ipcMain.on('buddy:capture', () => openCapture('')); // middle-click on him
+  ipcMain.on('buddy:remind-ack', (_e, a) => { if (a && typeof a.id === 'string') settleReminder(a.id); }); // you clicked him
+  ipcMain.on('buddy:drop', (_e, paths) => {
+    if (!Array.isArray(paths)) return;
+    const ok = paths.filter((p) => typeof p === 'string' && p.length < 1024 && path.isAbsolute(p) && fs.existsSync(p)).slice(0, 200);
+    if (ok.length) popupAtCursor(dropMenu(ok));
+  });
   ipcMain.on('buddy:tray-icon', (_e, dataUrl) => createTray(dataUrl));
   ipcMain.on('buddy:status', (_e, st) => { if (st && typeof st === 'object') buddyStatus = st; });
   ipcMain.on('buddy:scan', (_e, stats) => {
@@ -988,7 +1422,9 @@ if (!app.requestSingleInstanceLock()) {
     startFeeds();
     startActivityWatcher();
     startClaudeCodeListener();
+    startDeskTools();
   });
+  app.on('will-quit', () => globalShortcut.unregisterAll());
   app.on('before-quit', () => {
     quitting = true;
     if (watcher) watcher.kill();
