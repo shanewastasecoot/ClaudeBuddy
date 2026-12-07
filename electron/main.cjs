@@ -688,9 +688,10 @@ function clipTick() {
   if (!settings.clipHistory) return;
   let t;
   try { t = clipboard.readText(); } catch { return; }
+  if (typeof t !== 'string') return; // a copied file or picture can come back as something that isn't text: ignore it
   if (t === clipLast) return;
   clipLast = t;
-  if (!t || !t.trim() || t.length > 20000 || clipExcluded()) return;
+  if (!t.trim() || t.length > 20000 || clipExcluded()) return;
   clipHist = desk.pushHistory(clipHist, t, 10);
   refreshMenus();
 }
@@ -850,11 +851,14 @@ function deskSettingsMenu() {
   };
 }
 
+/** For timers: a surprise in one tick is logged (BUDDY_DEBUG) and skipped, never an error box. */
+const safely = (fn) => () => { try { fn(); } catch (e) { inputLog(`${fn.name} failed: ${e && e.stack}`); } };
+
 function startDeskTools() {
-  applyHotkeys();
-  setInterval(remindTick, 1000);
-  setInterval(clipTick, 750);
-  try { clipLast = clipboard.readText(); } catch { /* fine */ } // whatever's on it at start isn't something you just copied
+  try { applyHotkeys(); } catch (e) { inputLog(`hotkeys failed: ${e && e.stack}`); }
+  setInterval(safely(remindTick), 1000);
+  setInterval(safely(clipTick), 750);
+  try { const t = clipboard.readText(); clipLast = typeof t === 'string' ? t : null; } catch { /* fine */ } // whatever's on it at start isn't something you just copied
 }
 
 function reactionsMenu() {
