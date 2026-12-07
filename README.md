@@ -55,18 +55,37 @@ A little pixel-art guy who hangs out on top of your taskbar.
   means both "frog" and "to return".
 - **Xeno** (the alien): a sleek, glossy black biomechanical alien in 16-bit-style detail (long swept-back dome with a
   shine, ribcage, dorsal tubes, segmented tail with a blade, long three-fingered claws), an apex predator, not a
-  pet. He **never talks**: no words, just hisses (sound) and body language; only bubbles that tell you something (a
-  pomodoro timer, Claude Code needing you) still show. He moves like a big cat: mostly a slow, smooth **prowl**
-  (shoulders low, head level, tail in an S), now and then a **sprint** that bursts off, gallops and skids into a low
-  crouch. He **stands up** on his hind legs (tall and hunched, arms hanging, tail down behind him) to survey the room,
-  think, or lash his tail. He isn't stuck to the taskbar: he crawls the whole edge of the screen, up the walls and
-  upside down across the ceiling (creeping or scurrying), bending smoothly round each corner as he goes, then crawls back down, drops off the ceiling, or leaps off
-  a wall. He **stalks your cursor** (freezes, creeps after it low with his tail out, and may suddenly pounce) and
-  **hisses** when it gets close or you hover over him: rearing up (or standing), jaws open, the inner jaw shooting out.
-  Petting him gets a quick inner-jaw peek. He uses the **vents**: the cover slides off a hole ahead of him, he noses
-  over the edge and crawls down it head-first, then climbs out of another one elsewhere on the screen (floor, wall or
-  ceiling), which is also how he visits the other screen. Idle, his tail sways, curls, taps and lashes. Right-click →
-  **Climb the walls** sends him up now. You can grab him off a wall.
+  pet. He **never talks**: no words, just body language and noises; only bubbles that tell you something (a pomodoro
+  timer, Claude Code needing you) still show.
+  - **Stillness.** Mostly he keeps **dead still**: no breathing, tail frozen, pressed low or up and alert, his head
+    **snapping to follow your cursor** in sudden ticks, like an insect, and holding there. Get behind him and he's
+    suddenly facing the other way. Worked up, he raises his tail over his back and **aims the blade** at your cursor.
+  - **Moves.** Poses **blend** into one another instead of popping: he sinks slowly into a crouch, rises slowly, but
+    hissing, pouncing and dropping on you happen in an instant. He **prowls** with his shoulders rolling and his head
+    held dead level, and now and then **stops mid-step**, one foot in the air, head snapping round, before going on.
+    Now and then he **sprints**, galloping off and skidding into a low crouch. He **stands up** on his hind legs to look
+    round. He isn't stuck to the taskbar: he crawls the whole edge of the screen, up the walls and upside down
+    across the ceiling, bending smoothly round each corner.
+  - **Hunting.** He **stalks your cursor**, creeping after it low, but **only while you're not looking**: move the
+    cursor toward him and he stops dead until it settles; leave it sitting still nearby and he may pounce. He
+    **ambushes** it: scurries up to the ceiling right above it and **lurks** there, drool stretching off his jaw, until
+    it passes underneath, then **drops on it** claws first and hisses. Right-click → **Lurk on the ceiling** sends him
+    up now.
+  - **Mood.** He has a temper. Hovering over him, poking him, waving the cursor about in his face, picking him up and
+    throwing him all **wind him up**; left alone he settles down over a minute or two. Calm, he sits and watches;
+    worked up, he breathes faster, lashes his tail, hisses sooner and drools, and in the end he **charges** your cursor,
+    pulling up just short of it, jaws open. Petting gets an inner-jaw snap at your finger; keep it up and he hisses.
+  - **Vents.** The cover slides off a hole ahead of him, he noses over the edge and crawls down it head-first. Then
+    he's **gone**, sometimes for a minute or more, and you **hear him in the ducts**: clanks and scrabbling that wander
+    across your speakers toward where he'll come out. A vent cover somewhere **rattles**, dust shaking loose, and he
+    climbs out of it (floor, wall or ceiling, on this screen or the other). Or he doesn't use a vent at all and just
+    **peeks in round the edge of the screen**, only his head showing, watching; catch him at it and he's gone again.
+    Hover on him on a wall and as often as not he slips off down a vent rather than face you.
+  - **Noises** (all made live, no sound files): a raspy hiss with a growl under it, dry clicking chitter while he
+    hunts, and **breathing** you only hear when your cursor's right on top of him. Right-click → **Creepy noises**
+    turns the ambient ones off (the hiss stays; **Mute all sounds** silences everything). Nothing plays during a call
+    or a focus session.
+  - Right-click → **Climb the walls** sends him up now. You can grab him off a wall.
 - **Xeno's life cycle** (optional): right-click → **Lay an egg now**, or tick **Start from an egg** so every launch
   starts as one. A ribbed egg pod sits on the taskbar, breathing, its seams glowing. Bring your cursor near and it
   quivers; hold it there a moment and the petals peel back and a pale six-legged **clinger** leaps onto your pointer.
@@ -119,14 +138,20 @@ A little pixel-art guy who hangs out on top of your taskbar.
   (`startFold`, models listed in `FOLDS`). `BUDDY_TEST=fold` folds something at 4 s and 11 s.
   Kami's screen crossing replaces the leap: `leap()` hands off to `startGlide()` (menu: `flyNow()`), states
   `planefold` → `glide` (path in `b.glide`, pitch from the slope) → `planeland` → `arrived()`.
-- Xeno: `xeno.js` builds each frame (64×44 cells at 2×, the top 6 rows headroom for standing) from a skeleton instead of drawn frames: torso and pelvis placed
-  per mode (`idle`, `prowl`, `gallop`, `crouch`, `stand`, `rear`, `rest`, `sleep`, `dangle`; snapped to whole cells so the
-  teeth don't shimmer), four legs by two-bone IK (gait phase `ph`; a stance/swing walk, or a gallop), a segmented
-  bezier tail (`up`, `prowl`, `stream`, `low`, `raised`, `lash`, `stand`, `curl`, `tap`, `dangle`), a long dome pitched
-  round the neck with jaw states (shut / open / inner jaw). Each stamp records which way it faces, which picks one of
-  nine chitin tones, plus a rim light and a dome shine so he reads on dark wallpapers. Walking speed and stride:
+- Xeno: `xeno.js` builds each frame (64×44 cells at 2×, the top 6 rows headroom for standing) from a skeleton instead
+  of drawn frames. `Xeno.layout(pose)` places it: torso and pelvis per mode (`idle`, `prowl`, `gallop`, `crouch`,
+  `stand`, `rear`, `rest`, `sleep`, `dangle`), a spine bow (`arch`, rolling as he prowls) and `headDrop` (holds the
+  head level against the shoulders' bob), the tail's bezier (`up`, `prowl`, `stream`, `low`, `raised`, `lash`, `stand`,
+  `curl`, `tap`, `dangle`, or `aim` with `tailAim`) and each leg's targets (gait phase `ph`; a stance/swing walk, or a
+  gallop). `Xeno.grid(pose)` draws it: legs by two-bone IK onto those targets, the dome pitched round the neck with jaw
+  states (shut / open / inner jaw), body snapped to whole cells so the teeth don't shimmer. Pass `from` (an earlier
+  grid's `.layout`) and `u` and it draws partway from that skeleton to this one, point by point: that's how poses
+  blend. Grids also carry `.mouth` and `.neck` (cells). Each stamp records which way it faces, which picks one of nine
+  chitin tones, plus a rim light and a dome shine so he reads on dark wallpapers. Walking speed and stride:
   `PROWL_*` / `SPRINT_*` (`b.sprint`); standing: state `rise`; skid-stop: `freeze`. `xenoPose` in `buddy.js` maps
-  states to poses. He draws on the whole window (`#buddy` becomes 160×150, hit-tested from its pixels) rotated onto his
+  states to poses; `drawXeno` then eases the head (`b.headP`), starts a blend whenever the body shape (mode / tail)
+  changes (`blendTime`: slow into settling poses, ~0.07 s into a hiss, pounce, grab or drop) and draws the sprite from
+  a small cache (`xSprite`). He draws on the whole window (`#buddy` becomes 160×150, hit-tested from its pixels) rotated onto his
   surface: `b.surf` = floor | left | right | ceil, `(b.fx, b.fy)` is where his feet touch it, `XANCHOR` puts that point
   at the window's bottom-centre / left-middle / right-middle / top-centre. Climbing goes round the work area's edge as
   one loop (`perim`, `perimAt`, `placeOnPerim`, position `b.s`) in `b.climb` with a quarter-circle at each corner
@@ -134,13 +159,25 @@ A little pixel-art guy who hangs out on top of your taskbar.
   turned, `b.flat` whether his whole body is on one straight side). While climbing, `xPlace` centres the window on
   him but keeps it on the screen (so it parks in a corner while he goes round), and `drawBent` draws him in 2 px
   strips, each placed at its own point on the loop, so his body bends through the corner; he never stops, clings or
-  vents half round one. States `climb` / `cling` / `nextClimbLeg`. Off the floor, `setState` turns anything that can't happen up there into letting go (`dropOff`).
-  Vents: `startVent` → `ventin` → `ventArrive` → `ventout`; `drawXeno` draws him in 2 px strips along a path (`ventPath`)
+  vents half round one. States `climb` / `cling` / `nextClimbLeg`. Off the floor, `setState` turns anything not in `SURF_OK` into letting go (`dropOff`).
+  Vents: `startVent(dest, away)` → `ventin` → `invent` (hidden for `away` s; `xs.clank` panned along the way) →
+  `ventArrive` (picks the exit, or `startEdgePeek` → `edgepeek`) → `ventrattle` → `ventout`; `drawXeno` draws him in 2 px strips along a path (`ventPath`)
   that runs flat along the surface and bends smoothly down into the hole (or up out of it), so his body pours over
   the edge; `b.ventDist` is how far along it he is (legs step in time with it), `b.ventShift` how far the window has
-  followed him out, and the canvas edge hides whatever's below the surface. Speech is filtered by `XENO_INFO`. Stalking uses `buddy:pointer` (main sends the cursor ~5×/s
-  while Xeno is out). Test switches: `BUDDY_TEST=climb`, `corner` (slowly round the bottom-left corner), `vent`, `ventother`, `hiss`, `climbvent`, `moves` (stand up, sprint, vent); with `BUDDY_DEBUG=1`
-  his climbs and vents are logged to `input.log`.
+  followed him out, and the canvas edge hides whatever's below the surface. Speech is filtered by `XENO_INFO`.
+- Xeno's mind: `b.agit` (0..1, `tickMood`, `winding`) weights `chooseNext` (still / stalk / ambush / charge / hiss) and
+  speeds his breath and tail (`tickTail`). Stalking and head-tracking use `buddy:pointer` (main sends the cursor 10×/s
+  while Xeno is out; `ptrVel` is its speed): `xAim` turns it into a head pitch and tail angle in his own frame
+  (`xLocal` / `xScreen` convert, any surface). Watching states (`XTICK`: `still`, `lurk`, `cling`, `freeze`,
+  `edgepeek`) move the head in ticks (`b.tickP`, `b.tickNext`); `XTURN` states spin round to face a cursor behind him.
+  `stalk` freezes while `ptrVel` says the cursor's coming his way (`b.stalkFrozen`); `startCharge` reuses it with
+  `b.pounce`. `startAmbush` → `climb` (`c.ambush`) → `lurk` → `b.ambushDrop` (fall pose, hiss on landing).
+  `xHesitate` holds a foot mid-step. Drool, splats and vent dust: `xParts`, `xDrool`, `xDust`, drawn in `xDrip`.
+  Noises: `xs` (`hiss`, `chitter`, `breath`, `clank`), ambient ones gated by `xs.ok(true)` and setting `xenoNoises`.
+- Xeno test switches: `BUDDY_TEST=climb`, `corner` (slowly round the bottom-left corner), `vent` / `ventother` (4 s in the
+  ducts), `ventlong` (his normal time away), `hiss`, `climbvent`, `moves` (stand up, sprint, vent), `ambush` (up to the
+  ceiling over the cursor), `charge` (winds him up and charges at 4 s), `still` (20 s of watching), `edgepeek`; with
+  `BUDDY_DEBUG=1` his climbs, vents and peeks are logged to `input.log`.
 - Xeno's life cycle: `xenolife.js` draws the early stages the same way (lit, stamped shapes shaded to a palette):
   `egg({ open, pulse, quiver, empty })` (three petals mapped back onto the closed pod as they open), `clinger({ mode:
   grip | leap | curl, t, squeeze })` (belly view, gripping the pointer from behind since the real arrow always draws on
