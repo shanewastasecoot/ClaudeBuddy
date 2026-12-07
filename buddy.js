@@ -611,6 +611,7 @@
   const settings = {
     stayPut: false, napWhenAway: true, reactToApps: true, ccAlerts: true, ccSound: true, stretchMins: 50, waterMins: 75,
     caretakerLink: true, trackerBeeps: true, muted: false, character: 'claude', wick3d: false, excite: 'rarely',
+    xenoNoises: true,
   };
 
   // ---------------------------------------------------------------- 3D Wick
@@ -821,7 +822,8 @@
 
   const asleep = () => b.state === 'sleep';
   const airborne = () => b.state === 'held' || b.state === 'fall' || b.state === 'leap' || b.state === 'scan' || b.state === 'glide' || b.state === 'zoom'
-    || b.state === 'climb' || b.state === 'cling' || b.state === 'ventin' || b.state === 'ventout' || b.state === 'lfall' || offFloor();
+    || b.state === 'climb' || b.state === 'cling' || b.state === 'lurk' || b.state === 'ventin' || b.state === 'invent' || b.state === 'ventrattle'
+    || b.state === 'ventout' || b.state === 'edgepeek' || b.state === 'lfall' || offFloor();
   const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
   /** Monitors that share a vertical edge with the one he's on: [{ d, dir: -1 (left) | 1 (right) }]. */
@@ -852,19 +854,36 @@
   const PROWL_SPEED = 20, SPRINT_SPEED = 240, CLIMB_SPEED = 30, SCURRY_SPEED = 190, STALK_SPEED = 16, POUNCE_SPEED = 270;
   const PROWL_STRIDE = 34, SPRINT_STRIDE = 95; // px per gait cycle
   const VENT_SPEED = 50, VENT_DIVE = 170, VENT_WALKOFF = 70; // crawling pace in a vent (px/s), how far down, how far out
-  const SURF_OK = new Set(['climb', 'cling', 'hiss', 'ventin', 'ventout', 'held', 'fall']);
+  // states that work off the floor (anything else makes him let go first: see setState)
+  const SURF_OK = new Set(['climb', 'cling', 'lurk', 'hiss', 'ventin', 'invent', 'ventrattle', 'ventout', 'held', 'fall']);
   // Xeno doesn't talk. Only lines that tell you something (a timer, Claude Code needing you) still show.
-  const XENO_INFO = /\d|needs you|waiting for you|click me|✓/; // states that work off the floor
-  const XENO_STATES = ['climb', 'cling', 'ventin', 'ventout', 'stalk', 'hiss', 'tailtrick', 'rise', 'freeze'];
+  const XENO_INFO = /\d|needs you|waiting for you|click me|✓/;
+  // states only Xeno uses (switching to another buddy mid-way drops him out of them)
+  const XENO_STATES = ['climb', 'cling', 'lurk', 'ventin', 'invent', 'ventrattle', 'ventout', 'stalk', 'hiss', 'tailtrick', 'rise', 'freeze', 'still', 'edgepeek'];
+  // out of sight: in a vent, or (ventrattle) about to come out of one; nothing of him to see or click
+  const XHIDDEN = new Set(['invent', 'ventrattle']);
+  // watching states: the head follows the cursor in sudden ticks (insect-like), the tail is frozen
+  const XTICK = new Set(['still', 'lurk', 'cling', 'freeze', 'edgepeek']);
+  // floor states he'll spin round in to face a cursor that's got behind him
+  const XTURN = new Set(['still', 'idle', 'look', 'rise', 'sit', 'freeze', 'tailtrick', 'lurk', 'cling']);
   // where his feet sit in the window, per surface: bottom-centre, top-centre, left-middle, right-middle
   const XANCHOR = { floor: [WIN_W / 2, WIN_H], ceil: [WIN_W / 2, 0], left: [0, WIN_H / 2], right: [WIN_W, WIN_H / 2] };
   b.surf = 'floor'; b.rot = 0; b.flat = true; b.s = 0; b.climb = null; b.vent = 0; b.ventDist = 0; b.ventShift = 0; b.ventOpen = 0; b.ventIn = true; b.gait = 0; b.sprint = false;
-  let ptr = null;          // the cursor anywhere on screen (main sends it a few times a second while he's out)
+  let ptr = null;          // the cursor anywhere on screen (main sends it ~10×/s while he's out)
+  let ptrVel = { x: 0, y: 0 }; // how fast it's moving (px/s, smoothed)
   let lastHiss = -99, wasHovering = false, lastVent = -999;
-  const xenoSprite = document.createElement('canvas');
-  xenoSprite.width = XPW; xenoSprite.height = XPH;
-  const xctx = xenoSprite.getContext('2d');
-  let xenoKey = '';
+  // Mood: b.agit (0 calm .. 1 furious) rises when you crowd him (hovering, poking, waving the cursor about near him,
+  // picking him up) and ebbs away over a minute or two. Calm, he sits dead still and watches; worked up, he stalks,
+  // lashes his tail, hisses sooner and in the end charges the cursor.
+  b.agit = 0.15;
+  // Head and tail: b.headP is the head's pitch as drawn (eased toward what the state wants, or snapped for a tick),
+  // b.tickP/b.tickNext the pitch held between ticks; b.tailA the tail's aim; tailPh its sway clock.
+  b.headP = 0; b.tickP = 0; b.tickNext = 0; b.tailA = 0.6; b.behind = 0; b.hesitate = 0;
+  let tailPh = 0, tailBurst = 0, headAt = 0;
+  // Sprites: built per pose by xeno.js and kept in a small cache (gait cycles and tail sways repeat). Each entry also
+  // holds the skeleton it drew (xFrom blends out of it), and where his jaw tip and neck are.
+  const xCache = new Map();
+  let xCur = null, xShape = '', xFrom = null, xBlend0 = 0, xBlendDur = 0.25, xPrevMode = 'idle';
 
   const xenoOn = () => settings.character === 'xeno';
   const offFloor = () => b.surf !== 'floor' || (!!b.climb && !b.flat); // (half round a corner counts as off it)
@@ -942,7 +961,7 @@
     b.s = clamp(q.R - q.c - b.fx, 0, q.fw - 1);
     const toLeft = corner || Math.random() < 0.5;
     const toCorner = toLeft ? q.fw - b.s : b.s;
-    b.climb = { wa, d: toLeft ? 1 : -1, left: toCorner + rand(150, 700), until: now + rand(25, 75), wasUp: false, fast: !corner && Math.random() < 0.3 };
+    b.climb = { wa, d: toLeft ? 1 : -1, left: toCorner + rand(150, 700), until: now + rand(15, 50), wasUp: false, fast: !corner && Math.random() < 0.3 };
     placeOnPerim();
     setState('climb');
     return true;
@@ -953,14 +972,15 @@
     const c = b.climb;
     xlog(`next leg on ${b.surf} ${Math.round(b.fx)},${Math.round(b.fy)} s=${Math.round(b.s)} wa=${c && c.wa.x}`);
     if (!c) return setState(dropOff());
-    if (now < c.until && Math.random() < 0.75) {
+    if (now < c.until && Math.random() < 0.65) {
       if (Math.random() < 0.3) c.d = -c.d;
       c.fast = Math.random() < 0.3; // a scurry, or a slow creep
       c.left = c.fast ? rand(250, 800) : rand(100, 380);
       return setState('climb');
     }
     const r = Math.random();
-    if (b.surf === 'ceil' && r < 0.45) { hiss(true); say(pick(['…', 'hsss!', '*drops*']), 1.2); return setState(dropOff()); }
+    if (b.surf === 'ceil' && b.flat && r < 0.3 && ptr && now - ptr.t < 1.5) { b.tickNext = now; return setState('lurk', rand(12, 30)); } // wait up here for it
+    if (b.surf === 'ceil' && r < 0.6) { hiss(true); return setState(dropOff()); }
     if (r < 0.25 || (b.surf !== 'ceil' && r > 0.85)) {
       if ((b.surf === 'ceil' || r < 0.25) && now - lastVent > 30) return startVent(null);
       if (b.surf === 'ceil') return setState(dropOff());
@@ -980,38 +1000,271 @@
     if (!ptr || now - ptr.t > 1.5 || displayAt(ptr.x, ptr.y) !== displayAt(b.fx, b.fy)) return false;
     if (Math.abs(ptr.x - b.fx) < 150) return false;
     b.facing = ptr.x > b.fx ? 1 : -1;
-    b.pounce = false;
+    b.pounce = false; b.stalkFrozen = 0; b.ptrStill = 0;
     setState('stalk', rand(8, 16));
     return true;
   }
 
   /** Rear up and hiss, inner jaw out. force skips the cooldown (petting him on a wall, "Say hi"). */
   function startHiss(force) {
-    if (!force && now - lastHiss < 8) return false;
+    if (XHIDDEN.has(b.state) || b.state === 'ventin' || b.state === 'ventout') return false; // not while he's in a vent
+    if (!force && now - lastHiss < 8 - b.agit * 5) return false;
     lastHiss = now;
     b.hissStand = !offFloor() ? Math.random() < 0.45 : false;
+    b.agit = Math.max(0, b.agit - 0.08); // gets it out of his system, a little
     hiss(false);
     setState('hiss', 1.5);
     return true;
   }
-  function hiss(quiet) {
-    if (settings.muted) return;
-    try {
-      audioCtx = audioCtx || new AudioContext();
-      const sr = audioCtx.sampleRate, len = quiet ? 0.35 : 0.8, buf = audioCtx.createBuffer(1, Math.floor(sr * len), sr), d = buf.getChannelData(0);
-      for (let i = 0; i < d.length; i++) { const u = i / d.length; d[i] = (Math.random() * 2 - 1) * Math.min(1, u * 12) * Math.pow(1 - u, 1.6); }
-      const s = audioCtx.createBufferSource(), bp = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
-      bp.type = 'bandpass'; bp.frequency.value = 3800; bp.Q.value = 0.8;
-      g.gain.value = quiet ? 0.035 : 0.07;
+
+  // ---------------------------------------------------------------- Xeno's noises
+  // All made on the fly with Web Audio (no sound files): a hiss with a throaty growl under it, clicking chitter,
+  // slow breathing when you're right up close, and the clanks and rattles of something moving through the ducts.
+  // Panned to where on your screens it's happening. Ambient ones (not the hiss) follow "Creepy noises", and nothing
+  // plays during a call or a focus session.
+  const xs = {
+    ok(ambient) {
+      if (settings.muted || inMeeting()) return false;
+      if (ambient && (settings.xenoNoises === false || pomo.phase === 'focus' || hiddenByUser)) return false;
+      try { audioCtx = audioCtx || new AudioContext(); return true; } catch { return false; }
+    },
+    pan(x) { // screen x → -0.8 (far left) .. 0.8 (far right) across all your monitors
+      const lo = Math.min(...displays.map((d) => d.wa.x)), hi = Math.max(...displays.map((d) => d.wa.x + d.wa.width));
+      return hi > lo ? clamp(((x - lo) / (hi - lo)) * 1.6 - 0.8, -0.8, 0.8) : 0;
+    },
+    out(vol, x) {
+      const g = audioCtx.createGain();
+      g.gain.value = vol;
+      if (audioCtx.createStereoPanner) { const pn = audioCtx.createStereoPanner(); pn.pan.value = xs.pan(x ?? b.fx); g.connect(pn).connect(audioCtx.destination); } else g.connect(audioCtx.destination);
+      return g;
+    },
+    noise(len, shape) {
+      const sr = audioCtx.sampleRate, buf = audioCtx.createBuffer(1, Math.max(1, Math.floor(sr * len)), sr), d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * shape(i / d.length);
+      const s = audioCtx.createBufferSource();
       s.buffer = buf;
-      s.connect(bp).connect(g).connect(audioCtx.destination);
-      s.start();
-    } catch { /* no audio device */ }
+      return s;
+    },
+    hiss(quiet) {
+      if (!xs.ok(false)) return;
+      try {
+        const t0 = audioCtx.currentTime, len = quiet ? rand(0.28, 0.45) : rand(0.7, 1.15), rasp = rand(18, 30);
+        // breathy noise, raspy (a fast flutter through it), its pitch sliding down a little as it goes
+        const s = xs.noise(len, (u) => Math.min(1, u * 14) * Math.pow(1 - u, 1.4) * (0.75 + 0.25 * Math.sin(u * len * rasp * Math.PI * 2)));
+        const bp = audioCtx.createBiquadFilter();
+        bp.type = 'bandpass'; bp.Q.value = rand(0.6, 1.1);
+        bp.frequency.setValueAtTime(rand(3400, 4600), t0);
+        bp.frequency.exponentialRampToValueAtTime(rand(2200, 3000), t0 + len);
+        s.connect(bp).connect(xs.out(quiet ? 0.035 : 0.075));
+        s.start(t0);
+        if (!quiet) { // the growl under it: a low buzz, wobbling
+          const o = audioCtx.createOscillator(), lp = audioCtx.createBiquadFilter(), g = xs.out(0), lfo = audioCtx.createOscillator(), lg = audioCtx.createGain();
+          o.type = 'sawtooth'; o.frequency.value = rand(52, 74);
+          lp.type = 'lowpass'; lp.frequency.value = 380;
+          lfo.frequency.value = rand(16, 24); lg.gain.value = 0.012;
+          lfo.connect(lg).connect(g.gain);
+          g.gain.setValueAtTime(0, t0);
+          g.gain.linearRampToValueAtTime(0.03, t0 + 0.08);
+          g.gain.linearRampToValueAtTime(0, t0 + len * 0.9);
+          o.connect(lp).connect(g);
+          o.start(t0); lfo.start(t0); o.stop(t0 + len); lfo.stop(t0 + len);
+        }
+      } catch { /* no audio device */ }
+    },
+    chitter() { // a run of dry clicks, speeding up
+      if (!xs.ok(true)) return;
+      try {
+        let t = audioCtx.currentTime;
+        const n = 4 + Math.floor(Math.random() * 8), f = rand(1700, 3200), gap = rand(0.045, 0.08);
+        for (let i = 0; i < n; i++) {
+          const s = xs.noise(0.004, (u) => 1 - u), bp = audioCtx.createBiquadFilter();
+          bp.type = 'bandpass'; bp.frequency.value = f * rand(0.9, 1.1); bp.Q.value = 6;
+          s.connect(bp).connect(xs.out(0.05 * rand(0.6, 1)));
+          s.start(t);
+          t += gap * (1 - (i / n) * 0.5) * rand(0.7, 1.3);
+        }
+      } catch { /* no audio device */ }
+    },
+    breath(inhale) { // slow and wet, very quiet: only when you're right on top of him
+      if (!xs.ok(true)) return;
+      try {
+        const len = inhale ? 1.3 : 1.6, s = xs.noise(len, (u) => Math.sin(u * Math.PI) * (inhale ? Math.sqrt(u) : 1 - u * 0.5));
+        const lp = audioCtx.createBiquadFilter();
+        lp.type = 'lowpass'; lp.frequency.value = inhale ? 900 : 600;
+        s.connect(lp).connect(xs.out(0.022));
+        s.start();
+      } catch { /* no audio device */ }
+    },
+    clank(x, vol = 1, hi = false) { // knocked metal: inharmonic partials ringing down, a click on top
+      if (!xs.ok(true)) return;
+      try {
+        const t0 = audioCtx.currentTime, f0 = hi ? rand(380, 620) : rand(120, 240), g = xs.out(0.035 * vol, x);
+        [[1, 0.5], [2.76, 0.28], [5.4, 0.14], [8.93, 0.07]].forEach(([m, d], i) => {
+          const o = audioCtx.createOscillator(), og = audioCtx.createGain();
+          o.type = 'sine'; o.frequency.value = f0 * m * rand(0.98, 1.02);
+          og.gain.setValueAtTime(1 / (i + 1), t0);
+          og.gain.exponentialRampToValueAtTime(0.001, t0 + d * (hi ? 0.4 : 1));
+          o.connect(og).connect(g);
+          o.start(t0); o.stop(t0 + d + 0.05);
+        });
+        const s = xs.noise(0.02, (u) => 1 - u), bp = audioCtx.createBiquadFilter();
+        bp.type = 'highpass'; bp.frequency.value = 2000;
+        s.connect(bp).connect(xs.out(0.03 * vol, x));
+        s.start(t0);
+      } catch { /* no audio device */ }
+    },
+  };
+  function hiss(quiet) { xs.hiss(quiet); }
+
+  // ---------------------------------------------------------------- Xeno's mood, eyes and hunting
+  /** Every frame: his temper settles; the cursor crowding him (close, fast) winds it up. */
+  function tickMood(dt) {
+    const rest = 0.12; // left alone he settles to a low simmer, never quite nothing
+    b.agit += (b.agit > rest ? -1 : 0.25) * Math.min(Math.abs(b.agit - rest), dt / 110);
+    const fresh = ptr && now - ptr.t < 1;
+    if (fresh && !asleep() && !XHIDDEN.has(b.state)) {
+      const d = Math.hypot(ptr.x - b.fx, ptr.y - (b.fy - 30)), sp = Math.hypot(ptrVel.x, ptrVel.y);
+      if (d < 320) b.agit += dt * (sp / 2600) * (1 - d / 320);   // waving it about in his face
+      if (d < 130) b.agit += dt * 0.035;                         // just hanging about too close
+    }
+    b.agit = clamp(b.agit, 0, 1);
+  }
+  const winding = (amt) => { b.agit = clamp(b.agit + amt, 0, 1); };
+
+  /** The surface's rotation he's drawn at (floor 0, left wall π/2, ceiling π, right wall -π/2), even mid-corner. */
+  const xAngle = () => (b.climb && !b.vent ? b.rot || 0 : SURF_ROT[b.surf]);
+  /** A screen point in his own frame: feet at (0, 0), facing +x, his back toward -y (sprite pixels). */
+  function xLocal(sx, sy) {
+    const a = -xAngle(), dx = sx - b.fx, dy = sy - b.fy;
+    return [(dx * Math.cos(a) - dy * Math.sin(a)) * b.facing, dx * Math.sin(a) + dy * Math.cos(a)];
+  }
+  /** And back: a point in his frame to the screen. */
+  function xScreen(lx, ly) {
+    const a = xAngle(), x = lx * b.facing;
+    return [b.fx + x * Math.cos(a) - ly * Math.sin(a), b.fy + x * Math.sin(a) + ly * Math.cos(a)];
+  }
+  const cellLocal = (c) => [c[0] * XSC + XSC / 2 - XPW / 2, c[1] * XSC + XSC / 2 - XPH]; // a sprite cell → his frame
+  const basePitches = {};
+  const basePitch = (mode) => (basePitches[mode] ??= window.Xeno ? Xeno.layout({ mode }).pitch : 0);
+
+  /**
+   * Where the cursor is, seen from his head and his tail: { look (head pitch that would face it, absolute), tail
+   * (tail aim angle: 0 straight back, π/2 straight up, more = over his back), behind, dist }, or null if it's not
+   * around (stale, on another screen, too far).
+   */
+  function xAim() {
+    if (!ptr || now - ptr.t > 1.2 || displayAt(ptr.x, ptr.y) !== displayAt(b.fx, b.fy)) return null;
+    const [lx, ly] = xLocal(ptr.x, ptr.y);
+    const nk = xCur ? cellLocal(xCur.neck) : [20, -42];
+    const vx = lx - nk[0], vy = ly - nk[1], dist = Math.hypot(vx, vy);
+    if (dist > 700) return null;
+    const hip = xCur ? xCur.layout.hip : [13, 12.2];
+    const tr = cellLocal([(hip[0] - 1.3) * 1.75, (hip[1] - 0.5) * 1.75 + 6]);
+    return { look: Math.atan2(vy, vx) - 0.15, tail: Math.atan2(-(ly - tr[1]), -(lx - tr[0])), behind: vx < -12, dist };
   }
 
-  /** Slip into a vent here and come out of one elsewhere: this screen, or destId's (how he visits the other screen). */
-  function startVent(destId) {
+  /** Dead still, watching: no breath, the tail frozen, the head snapping to follow the cursor now and then. */
+  function startStill(dur) {
+    b.stillLow = Math.random() < 0.5 + b.agit * 0.4; // pressed low to the ground, or up and alert
+    b.tickNext = now;
+    setState('still', dur ?? rand(6, 18) * (1.25 - b.agit * 0.6));
+    return true;
+  }
+
+  /** Charge the cursor: burst toward it along the floor and pull up just short, jaws open. */
+  function startCharge() {
+    if (!ptr || now - ptr.t > 1 || offFloor() || displayAt(ptr.x, ptr.y) !== displayAt(b.fx, b.fy)) return false;
+    const dx = ptr.x - b.fx;
+    if (Math.abs(dx) < 140 || ptr.y < groundY() - 320) return false;
+    b.facing = dx > 0 ? 1 : -1;
+    setState('stalk', 10);
+    b.t = 1; b.pounce = true; b.stalkFrozen = 0;
+    return true;
+  }
+
+  /**
+   * Ambush: scurry up the nearer way round to the ceiling right above the cursor, and lurk there.
+   * test aid: anyway = go even if the cursor isn't about (straight up over where he is).
+   */
+  function startAmbush(anyway) {
+    if (settings.stayPut || offFloor()) return false;
+    const fresh = ptr && now - ptr.t < 1.5 && displayAt(ptr.x, ptr.y) === displayAt(b.fx, b.fy);
+    if (!fresh && !anyway) return false;
+    const wa = currentWa(), q = perim(wa), M = XPW / 2 + 6;
+    const x = fresh ? ptr.x : b.fx;
+    b.s = clamp(q.R - q.c - b.fx, 0, q.fw - 1);
+    const sT = q.sCeil + clamp(x - (q.L + q.c), M, q.fw - M);
+    const viaLeft = sT - b.s, viaRight = b.s + (q.P - sT);
+    const d = viaLeft <= viaRight ? 1 : -1;
+    b.climb = { wa, d, left: Math.min(viaLeft, viaRight), until: now + rand(40, 90), wasUp: false, fast: true, ambush: true };
+    placeOnPerim();
+    setState('climb');
+    return true;
+  }
+
+  /**
+   * Can't peek in from this side of the work area: another screen touches it there, or the taskbar's on that side
+   * (either way the part of him round the edge would show).
+   */
+  function edgeShared(wa, side) {
+    const x = side < 0 ? wa.x : wa.x + wa.width, own = displays.find((d) => d.wa === wa), ob = own && own.b;
+    if (ob && (side < 0 ? ob.x !== wa.x : ob.x + ob.width !== wa.x + wa.width)) return true;
+    return displays.some((d) => {
+      if (d.wa === wa) return false;
+      const db = d.b || d.wa, over = Math.min(wa.y + wa.height, db.y + db.height) - Math.max(wa.y, db.y);
+      return over > 0 && (side < 0 ? Math.abs(db.x + db.width - x) <= 4 : Math.abs(db.x - x) <= 4);
+    });
+  }
+  /**
+   * Peek in from the side of the screen: just his head round the edge, low, watching. Then he either slips away
+   * again (back into the ducts) or creeps on in. side: -1 the left edge, 1 the right.
+   */
+  function startEdgePeek(wa, side) {
+    b.climb = null; b.surf = 'floor'; b.rot = 0; b.flat = true;
+    const edge = side < 0 ? wa.x : wa.x + wa.width;
+    b.facing = -side; // into the screen
+    b.peek = { edge, side, out: edge + side * 110, in: edge + side * 34, phase: 'in' };
+    b.fx = b.peek.out; b.fy = wa.y + wa.height;
+    b.tickNext = now;
+    setState('edgepeek', rand(3, 7));
+    return true;
+  }
+
+  /** Your cursor just came onto him: hiss, or (up a wall, or calm) as likely as not slip away down a vent. */
+  function xHovered() {
+    winding(0.18);
+    const st = b.state;
+    if (st === 'edgepeek' && b.peek && b.peek.phase !== 'back') { b.peek.phase = 'back'; xs.hiss(true); return; } // seen: gone
+    if (!['idle', 'look', 'sit', 'walk', 'cling', 'lurk', 'stalk', 'track', 'tailtrick', 'rise', 'freeze', 'still'].includes(st)) return;
+    if (offFloor() && b.flat && now - lastVent > 15 && Math.random() < 0.45) { startVent(null); return; }
+    if (!offFloor() && !settings.stayPut && b.agit < 0.3 && now - lastVent > 30 && Math.random() < 0.15) { startVent(null); return; }
+    if (Math.random() < 0.55 + b.agit * 0.4) startHiss(false);
+  }
+
+  /** Ambient noises: a chitter now and then while he's hunting or watching; breathing if you're right on top of him. */
+  let nextChitter = 0, breathAt = 0, breathIn = true;
+  function xAmbient(dt) {
+    if (asleep() || XHIDDEN.has(b.state)) return;
+    const st = b.state;
+    if (now >= nextChitter && ['stalk', 'lurk', 'still', 'cling', 'edgepeek', 'freeze'].includes(st) && Math.random() < dt * (0.04 + b.agit * 0.12)) {
+      xs.chitter();
+      nextChitter = now + rand(6, 14);
+    }
+    const near = ptr && now - ptr.t < 1 && Math.hypot(ptr.x - b.fx, ptr.y - (b.fy - 40)) < 150;
+    if (near && now >= breathAt && !['hiss', 'walk', 'climb', 'held', 'fall', 'ventin', 'ventout'].includes(st)) {
+      xs.breath(breathIn);
+      breathAt = now + (breathIn ? 1.5 : 1.9) * (1 - b.agit * 0.35);
+      breathIn = !breathIn;
+    } else if (!near) breathIn = true;
+  }
+
+  /**
+   * Slip into a vent here and come out of one elsewhere: this screen, or destId's (how he visits the other screen).
+   * away: seconds he spends out of sight in the ducts first (default: a while; you'll hear him moving about).
+   */
+  function startVent(destId, away) {
     if (asleep() || (b.climb && !b.flat)) return false; // not half round a corner
+    b.ventAway = away ?? rand(12, 55) * (1.15 - b.agit * 0.5);
     const dest = destId != null ? displays.find((d) => d.id === destId) : displayAt(b.fx, b.fy);
     if (!dest) return false;
     if (b.homeId == null) b.homeId = displayAt(b.fx, b.fy).id;
@@ -1023,11 +1276,18 @@
     setState('ventin', 99); // ends once he's all the way down
     return true;
   }
-  /** Out the other end: on the floor, or up a wall / on the ceiling to carry on climbing from there. */
-  function ventArrive() {
+  /**
+   * Where he'll come out: on the floor, or up a wall / on the ceiling to carry on climbing from there. Now and then
+   * (peek allowed) he doesn't use a vent at all but peeks in round the side of the screen: returns true then.
+   */
+  function ventArrive(peek) {
     const dest = displays.find((d) => d.id === b.ventTo) || displayAt(b.fx, b.fy);
     const wa = dest.wa, q = perim(wa), r = Math.random();
     b.climb = null;
+    if (peek && !settings.stayPut && Math.random() < 0.3) {
+      const sides = [-1, 1].filter((s) => !edgeShared(wa, s));
+      if (sides.length) { startEdgePeek(wa, pick(sides)); xlog(`peek in at ${dest.id} side ${b.peek.side}`); return true; }
+    }
     if (r < 0.55 || settings.stayPut) {
       b.surf = 'floor';
       b.facing = Math.random() < 0.5 ? 1 : -1;
@@ -1040,6 +1300,7 @@
       placeOnPerim();
     }
     xlog(`vent out on ${dest.id} (${wa.x}) ${b.surf} ${Math.round(b.fx)},${Math.round(b.fy)}`);
+    return false;
   }
   function xlog(m) { if (desk && desk.log) desk.log(`${b.state} ${m}`); }
 
@@ -1144,7 +1405,7 @@
     husk = { canvas: hc.canvas, w: hc.w, h: hc.h, x: b.fx, y: b.fy, facing: b.facing, t: now };
     b.life = was === 'larva' ? 'young1' : was === 'young1' ? 'young2' : null;
     b.lifeUntil = now + growSecs();
-    xenoKey = '';
+    xCache.clear(); xFrom = null;
     reportLife();
     if (!b.life) startHiss(true); // grown
     else setState('idle', rand(1.5, 3));
@@ -1155,7 +1416,7 @@
     const early = lifeBusy();
     endHug();
     b.life = null; corpse = null; husk = null;
-    xenoKey = '';
+    xCache.clear(); xFrom = null;
     if (early) { b.vx = b.vy = 0; b.fx = clamp(b.fx, ...walkBounds()); b.fy = groundY(); }
     reportLife();
     startHiss(true);
@@ -1227,42 +1488,69 @@
 
   /** The xeno.js pose for his current state. base: the generic pose (for the laptop and the Claude spark). */
   function xenoPose(base) {
-    const st = b.state, k = Math.floor(now / 0.22) % 2;
-    const p = { mode: 'idle', tp: Math.floor(((now * 0.42) % 1) * 12) / 12, k, breathe: Math.floor(now * 0.7) % 2 };
+    const st = b.state, k = Math.floor(now / 0.22) % 2, ag = b.agit;
+    // breathing quickens as he gets worked up; the tail sways on its own clock (see tickTail)
+    const p = { mode: 'idle', tp: Math.floor(((tailPh % 1) + 1) % 1 * 24) / 24, k, breathe: Math.floor(now * (0.5 + ag * 1.3)) % 2 };
     const ph = Math.floor((((b.gait % 1) + 1) % 1) * 16) / 16;
     const gaitMode = (fast) => { p.mode = fast ? 'gallop' : 'prowl'; p.ph = ph; delete p.breathe; };
+    const aim = xAim();
+    let track = 0; // 0 no, 1 smooth, 2 in ticks
     switch (st) {
-      case 'walk': gaitMode(b.sprint); break;
+      case 'walk':
+        gaitMode(b.sprint);
+        if (b.hesitate > 0) { track = 2; p.stride = 1.6; } // caught mid-step, head snapping round
+        break;
       case 'patrol': gaitMode(false); break;
-      case 'climb': gaitMode(b.climb && b.climb.fast); break;
+      case 'climb': gaitMode(b.climb && b.climb.fast); if (b.hesitate > 0) track = 2; break;
       case 'ventin': case 'ventout': gaitMode(false); break;
       case 'stalk':
-        if (b.pounce) { gaitMode(true); break; }
+        if (b.pounce) { gaitMode(true); p.jaw = 1; break; }
         p.mode = 'crouch'; p.tail = 'low';
-        if (b.stalkMove) { p.ph = ph; p.stride = 1.5; } else p.pitch = -0.12;
+        if (b.stalkMove) { p.ph = ph; p.stride = 1.5; } else { p.pitch = -0.12; delete p.breathe; }
+        track = b.stalkFrozen > 0 ? 2 : 1;
+        if (b.stalkFrozen > 0) p.tp = 0;
         break;
-      case 'freeze': case 'land': case 'track': p.mode = 'crouch'; p.tail = 'low'; p.pitch = Math.floor(b.t / 1.3) % 2 ? -0.1 : 0.05; break;
+      case 'still': case 'freeze': case 'lurk': case 'cling': case 'edgepeek': {
+        // pressed low or up and alert; no breath at all; tail frozen, or (worked up) aimed at you like a sting
+        p.mode = st === 'edgepeek' || st === 'freeze' || (st === 'still' && b.stillLow) || st === 'lurk' ? 'crouch' : 'idle';
+        delete p.breathe;
+        p.tail = p.mode === 'crouch' ? 'low' : 'up';
+        if ((st === 'lurk' && b.lurkMove) || (st === 'edgepeek' && b.peek && b.peek.phase !== 'watch')) { p.ph = ph; p.stride = b.peek && b.peek.phase === 'back' ? 2.4 : 1.4; }
+        if (aim && ag > 0.35 && st !== 'edgepeek') { p.tail = 'aim'; p.tailAim = Math.round(b.tailA * 10) / 10; }
+        track = 2;
+        if (st === 'edgepeek' && b.peek && b.peek.phase === 'back') track = 0;
+        break;
+      }
+      case 'land': case 'track': p.mode = 'crouch'; p.tail = 'low'; track = 1; break;
       case 'hiss': case 'wave': case 'alert': {
         p.mode = b.hissStand ? 'stand' : 'rear';
-        p.jaw = st === 'alert' ? (k ? 1 : 0) : b.t < 0.12 ? 0 : b.t > 0.5 && b.t < 0.9 ? 2 : 1;
-        p.lift = b.t > 0.4 && b.t < 1.1 ? 1 : 0;
-        if (b.hissStand) { p.pitch = -0.2; p.tail = 'lash'; }
+        p.jaw = st === 'alert' ? (k ? 1 : 0) : b.t < 0.1 ? 0 : b.t > 0.4 && b.t < 0.85 ? 2 : 1; // the inner jaw shoots out
+        p.lift = b.t > 0.3 && b.t < 1.1 ? 1 : 0;
+        p.tail = 'lash';
+        if (b.hissStand) p.pitch = -0.2;
+        if (st === 'hiss') track = 1;
         break;
       }
       case 'cheer': p.mode = 'stand'; p.tail = 'lash'; p.pitch = -0.25; delete p.breathe; break;
-      case 'rise': case 'look': // up on his hind legs, surveying: head turning up and down, a sniff now and then
+      case 'rise': case 'look': // up on his hind legs, surveying: head turning up and down (or onto you), a sniff now and then
         p.mode = 'stand';
         p.pitch = [-0.25, 0.05, -0.1, 0.15][Math.floor(b.t / 1.1) % 4];
         if (Math.floor(b.t / 0.18) % 9 === 4) p.jaw = 1; // a silent jaw twitch
+        track = 1;
         break;
       case 'think': p.mode = 'stand'; p.pitch = 0.2; break;
       case 'stretch': case 'nudgeStretch':
         if ((st === 'stretch' ? b.t : b.t % 2.4) < 1.5) { p.mode = 'rear'; p.lift = 1; } else p.tail = 'raised';
         break;
-      case 'pet': p.pitch = -0.15; p.jaw = b.t > 0.25 && b.t < 0.8 ? 2 : b.t < 1 ? 1 : 0; break; // the inner-jaw peek
-      case 'held': case 'fall': case 'scan': p.mode = 'dangle'; p.jaw = st === 'scan' ? 0 : 1; break;
+      case 'pet': p.pitch = -0.15; p.jaw = b.t > 0.2 && b.t < 0.7 ? 2 : b.t < 0.9 ? 1 : 0; break; // the inner-jaw snap
+      case 'held': p.mode = 'dangle'; p.jaw = 1; p.tail = 'dangle'; p.tp = Math.floor(((now * 1.8) % 1) * 24) / 24; break; // thrashing
+      case 'fall':
+        if (b.ambushDrop) { p.mode = 'rear'; p.lift = 1; p.jaw = 2; p.tail = 'stream'; break; } // dropping onto you, claws first
+        p.mode = 'dangle'; p.jaw = 1;
+        break;
+      case 'scan': p.mode = 'dangle'; p.jaw = 0; break;
       case 'leap': p.mode = 'dangle'; break;
-      case 'sit': case 'sip': case 'waking': p.mode = 'rest'; if (st === 'waking') p.pitch = -0.25; break;
+      case 'sit': case 'sip': case 'waking': p.mode = 'rest'; if (st === 'waking') p.pitch = -0.25; else track = 1; break;
       case 'work': case 'help': {
         p.mode = 'rest'; p.laptop = true;
         const typing = base.arms === 'type1' || base.arms === 'type2';
@@ -1270,18 +1558,53 @@
         if (!typing) p.pitch = -0.1;
         break;
       }
-      case 'sleep': p.mode = 'sleep'; p.tp = 0; p.breathe = Math.floor(now * 0.5) % 2; break;
+      case 'sleep': p.mode = 'sleep'; p.tp = 0; p.breathe = Math.floor(now * 0.4) % 2; break;
       case 'molt': p.mode = 'crouch'; p.tail = 'low'; p.jaw = b.t > 1 ? 1 : 0; break; // a growth spurt: hunched, shuddering
       case 'tailtrick': // tail tricks: raise it, tap tap tap, a lash, then back
         if (b.t < 0.8) p.tail = 'raised';
         else if (b.t < 2.4) p.tail = 'tap';
         else if (b.t < 3.2) { p.tail = 'lash'; p.tp = Math.floor(((now * 1.6) % 1) * 12) / 12; }
+        track = 1;
         break;
-      default:
+      default: track = 1; // idle
+    }
+    // the head: onto the cursor (smoothly, or in sudden ticks), turning round if it's got behind him
+    if (track) {
+      const turnable = XTURN.has(st) && !b.lurkMove && !(b.peek);
+      if (aim && aim.behind && turnable) { b.behind = b.behind || now; if (now - b.behind > 0.5) { b.facing = -b.facing; b.behind = 0; b.tickNext = now; } } // spins round: no turning animation, just suddenly facing you
+      else b.behind = 0;
+      const want = aim && !aim.behind ? clamp(aim.look - basePitch(p.mode), -0.95, 0.65) : null;
+      if (track === 2) {
+        if (now >= b.tickNext) { // a tick: snap to it (or to somewhere new), then hold dead still
+          b.tickP = (want ?? rand(-0.45, 0.3)) + rand(-0.07, 0.07);
+          b.tickNext = now + rand(0.45, 2.4) * (1.1 - ag * 0.6);
+        }
+        p.pitch = b.tickP; p.snap = 1;
+      } else if (want != null) p.pitch = want * 0.85 + (p.pitch || 0) * 0.15;
+      if (aim) p.tailAimWant = aim.tail;
     }
     if (base.spark) p.spark = base.spark;
     if (b.life === 'young1') { p.size = 0.6; p.pale = 1; } else if (b.life === 'young2') { p.size = 0.8; p.pale = 0.5; } // still growing
     return p;
+  }
+
+  /** The tail's sway clock: frozen while he's still, a lazy sway when calm, whipping when he's worked up, odd twitches. */
+  function tickTail(dt) {
+    const st = b.state;
+    let rate = st === 'walk' || st === 'climb' || st === 'patrol' ? 0.42 : st === 'stalk' ? 0.22 : st === 'hiss' || st === 'cheer' || st === 'alert' ? 1.4
+      : XTICK.has(st) ? 0 : 0.08 + b.agit * 0.6;
+    if (tailBurst > 0) { tailBurst -= dt; rate = 1.3; }
+    else if (XTICK.has(st) && Math.random() < dt * (0.03 + b.agit * 0.25)) tailBurst = rand(0.25, 0.6); // a twitch of the tip
+    tailPh += rate * dt;
+  }
+
+  /** A foot held mid-air for a moment as he prowls or creeps (head snapping round); true while it's held. */
+  function xHesitate(dt) {
+    if (b.hesitate > 0) { b.hesitate -= dt; return true; }
+    const g = ((b.gait % 1) + 1) % 1, was = b.lastG;
+    b.lastG = g;
+    if (was != null && was < 0.78 && g >= 0.78 && Math.random() < 0.12 + b.agit * 0.12) { b.hesitate = rand(0.3, 0.9); b.tickNext = now; return true; }
+    return false;
   }
 
   const smooth = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
@@ -1307,26 +1630,131 @@
     if (b.climb) { b.s += b.climb.d * px; placeOnPerim(); } else b.fx += b.facing * px;
   }
 
+  // Drool and dust, in screen space (so they hang and fall where they were, not with him): strings of drool
+  // stretching from his jaw until a drop lets go, droplets flung when he hisses, splats where they land, grit
+  // shaken loose from a rattling vent cover.
+  const xParts = [];
+  /** His jaw tip on screen, or null when he's bent round a corner or half down a vent. */
+  function xMouth() {
+    if (!xCur || b.vent || (b.climb && !b.flat)) return null;
+    return xScreen(...cellLocal(xCur.mouth));
+  }
+  /** A string of drool starting to hang off his jaw (hang), or a few droplets flung off it. */
+  function xDrool(hang) {
+    const m = xMouth();
+    if (!m) return;
+    if (hang) xParts.push({ k: 'string', x: m[0], y: m[1], len: 0, max: rand(10, 34), grow: rand(5, 14), life: 0 });
+    else for (let i = 0, n = 1 + Math.floor(Math.random() * 3); i < n; i++) xParts.push({ k: 'drop', x: m[0], y: m[1], vx: rand(-40, 40) + b.facing * rand(10, 50), vy: rand(-90, 10), life: 0 });
+  }
+  /** Grit off a rattling vent cover. */
+  function xDust() {
+    const s = xScreen(-34 + rand(-18, 18), -2);
+    xParts.push({ k: 'dust', x: s[0], y: s[1], vx: rand(-20, 20), vy: b.surf === 'ceil' ? rand(0, 40) : rand(-50, -10), life: 0, max: rand(0.6, 1.2) });
+  }
+  function xDrip(dt, W) {
+    const st = b.state;
+    // jaws open: droplets fly; worked up and still: it drools
+    if ((st === 'hiss' && b.t > 0.1 && b.t < 1.1) || st === 'alert') { if (Math.random() < dt * 6) xDrool(false); }
+    else if ((st === 'still' || st === 'rise' || st === 'look') && !offFloor() && b.agit > 0.5 && Math.random() < dt * 0.15) xDrool(true);
+    if (xParts.length > 80) xParts.splice(0, xParts.length - 80);
+    const floor = groundY();
+    for (let i = xParts.length - 1; i >= 0; i--) {
+      const q = xParts[i];
+      q.life += dt;
+      if (q.k === 'string') { // stretches, then the bead at the end lets go
+        q.len += q.grow * dt * (1 + q.len / 12);
+        if (q.len >= q.max) { xParts.push({ k: 'drop', x: q.x, y: q.y + q.len, vx: 0, vy: 30, life: 0 }); q.k = 'snap'; q.life = 0; }
+      } else if (q.k === 'snap') { q.len *= Math.exp(-dt * 9); if (q.life > 0.5) { xParts.splice(i, 1); continue; } }
+      else if (q.k === 'drop') {
+        q.vy += GRAVITY * 0.6 * dt; q.x += q.vx * dt; q.y += q.vy * dt;
+        if (q.y >= floor - 1) { q.k = 'splat'; q.y = floor - 1; q.life = 0; q.w = rand(2, 5); }
+        else if (q.y - W.wy > WIN_H + 10 || q.life > 3) { xParts.splice(i, 1); continue; }
+      } else if (q.k === 'splat') { if (q.life > 3.5) { xParts.splice(i, 1); continue; } }
+      else if (q.k === 'dust') { q.vy += 160 * dt; q.vx *= 0.97; q.x += q.vx * dt; q.y += q.vy * dt; if (q.life > q.max) { xParts.splice(i, 1); continue; } }
+      // draw (window coordinates)
+      const x = Math.round(q.x - W.wx), y = Math.round(q.y - W.wy);
+      if (q.k === 'string' || q.k === 'snap') {
+        ctx.globalAlpha = 0.7; ctx.fillStyle = '#b4c9aa';
+        ctx.fillRect(x, y, 1, Math.max(1, Math.round(q.len)));
+        if (q.k === 'string') { ctx.globalAlpha = 0.9; ctx.fillStyle = '#d6e8cc'; ctx.fillRect(x - 1, y + Math.round(q.len) - 1, 2, 2 + (q.len > q.max * 0.7 ? 1 : 0)); }
+      } else if (q.k === 'drop') { ctx.globalAlpha = 0.85; ctx.fillStyle = '#d6e8cc'; ctx.fillRect(x, y, 2, 2); }
+      else if (q.k === 'splat') { ctx.globalAlpha = 0.6 * clamp((3.5 - q.life) / 1.5, 0, 1); ctx.fillStyle = '#9fb894'; ctx.fillRect(x - Math.floor(q.w / 2), y, q.w, 1); }
+      else { ctx.globalAlpha = 0.7 * (1 - q.life / q.max); ctx.fillStyle = '#7d858c'; ctx.fillRect(x, y, 1, 1); }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** The sprite for a pose (cached): { canvas, layout, mouth, neck }. */
+  function xSprite(pose) {
+    const key = JSON.stringify(pose);
+    let e = xCache.get(key);
+    if (e) { xCache.delete(key); xCache.set(key, e); return e; } // most recently used last
+    const g = Xeno.grid(pose), c = document.createElement('canvas');
+    c.width = XPW; c.height = XPH;
+    const cx = c.getContext('2d');
+    for (let y = 0; y < g.length; y++) for (let x = 0; x < g[y].length; x++) {
+      if (!g[y][x]) continue;
+      cx.fillStyle = g[y][x];
+      cx.fillRect(x * XSC, y * XSC, XSC, XSC);
+    }
+    e = { canvas: c, layout: g.layout, mouth: g.mouth, neck: g.neck };
+    xCache.set(key, e);
+    if (xCache.size > 160) xCache.delete(xCache.keys().next().value);
+    return e;
+  }
+
+  /**
+   * How long to blend from one body shape into another. Slow into a pose, snapping out of one: he settles and rises
+   * slowly, but hissing, pouncing, being grabbed or dropping on you happen at once.
+   */
+  function blendTime(from, to, st) {
+    if (st === 'hiss' || st === 'alert' || st === 'pet' || st === 'held' || (st === 'fall' && b.ambushDrop) || (st === 'stalk' && b.pounce)) return 0.07;
+    if (to === 'dangle') return 0.06;
+    if (from === 'sleep') return 0.55;
+    if (to === 'sleep') return 1.1;
+    if (to === 'rest') return 0.7;
+    if (to === 'stand') return 0.5;
+    if (from === 'stand' || from === 'rear') return 0.35;
+    if (to === 'crouch') return st === 'freeze' ? 0.12 : 0.45;
+    if ((from === 'prowl' && to === 'gallop') || (from === 'gallop' && to === 'prowl')) return 0.14;
+    return 0.22;
+  }
+  const easeOut = (u) => 1 - (1 - u) * (1 - u);
+
   /** Draw him onto the full-window canvas, rotated onto his surface; in a vent he crawls head-first down the hole. */
   function drawXeno(base) {
     if (lifeBusy()) return drawLife();
-    const pose = xenoPose(base), key = JSON.stringify(pose);
-    if (key !== xenoKey) {
-      xenoKey = key;
-      const g = Xeno.grid(pose);
-      xctx.clearRect(0, 0, XPW, XPH);
-      for (let y = 0; y < g.length; y++) for (let x = 0; x < g[y].length; x++) {
-        if (!g[y][x]) continue;
-        xctx.fillStyle = g[y][x];
-        xctx.fillRect(x * XSC, y * XSC, XSC, XSC);
-      }
+    const pose = xenoPose(base);
+    const dt = clamp(now - headAt, 0, 0.1);
+    headAt = now;
+    // the head eases to where the state wants it (or snaps, on a tick), in steps fine enough not to show
+    const tau = pose.snap ? 0.03 : 0.16;
+    b.headP += ((pose.pitch || 0) - b.headP) * (1 - Math.exp(-dt / tau));
+    if (Math.abs(b.headP) > 0.001 || pose.pitch) pose.pitch = Math.round(b.headP * 25) / 25;
+    delete pose.snap;
+    if (pose.tailAimWant != null) b.tailA += (clamp(pose.tailAimWant, -0.35, 2.7) - b.tailA) * (1 - Math.exp(-dt / 0.5));
+    delete pose.tailAimWant;
+    // a new body shape blends in from the one on screen (even if that was itself mid-blend)
+    const shape = `${pose.mode}|${pose.tail || ''}|${pose.laptop ? 1 : 0}|${pose.size || 1}`;
+    if (shape !== xShape) {
+      if (xCur && xShape) { xFrom = xCur.layout; xBlend0 = now; xBlendDur = blendTime(xPrevMode, pose.mode, b.state); }
+      xShape = shape; xPrevMode = pose.mode;
     }
+    if (xFrom) {
+      const u = (now - xBlend0) / xBlendDur;
+      if (u >= 1) xFrom = null;
+      else { pose.from = xFrom; pose.u = Math.round((xBlendDur < 0.15 ? easeOut(u) : smooth(u)) * 12) / 12; }
+    }
+    xCur = xSprite(pose);
+    const xenoSprite = xCur.canvas;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingEnabled = false;
     const W = xPlace();
     if (husk) drawHusk(W.wx, W.wy); // the skin he just shed
-    if (b.climb && !b.vent) { drawBent(W); finishSurf(); return; }
+    xDrip(dt, W);
+    if (b.state === 'invent') { finishSurf(); return; } // somewhere in the ducts
+    if (b.climb && !b.vent) { drawBent(W, xenoSprite); finishSurf(); return; }
     ctx.save();
     ctx.translate(W.ax, W.ay);
     if (b.state === 'molt') ctx.translate(Math.round(Math.sin(now * 55)), 0);
@@ -1348,14 +1776,15 @@
       const HOLE_X = (b.ventIn ? 34 : -34) - shift;
       ctx.globalAlpha = b.vent;
       const open = smooth(b.ventOpen);
+      const jig = b.state === 'ventrattle' && b.ventOpen === 0 ? Math.round(Math.sin(now * 70)) : 0; // the cover shuddering
       ctx.fillStyle = '#05070a';
       ctx.fillRect(HOLE_X - HOLE_W / 2, -3, HOLE_W, 3);
       ctx.fillStyle = '#3d4651';
       ctx.fillRect(HOLE_X - HOLE_W / 2 - 2, -2, 2, 2);
       ctx.fillRect(HOLE_X + HOLE_W / 2, -2, 2, 2);
-      const cx = HOLE_X - HOLE_W / 2 + open * (HOLE_W + 4);
+      const cx = HOLE_X - HOLE_W / 2 + open * (HOLE_W + 4) + jig;
       ctx.fillStyle = '#3d4651';
-      ctx.fillRect(cx, -4, HOLE_W, 4);
+      ctx.fillRect(cx, -4 - (jig > 0 ? 1 : 0), HOLE_W, 4);
       for (let x = cx + 2; x < cx + HOLE_W - 2; x += 4) {
         ctx.fillStyle = '#0b0e12'; ctx.fillRect(x, -3, 2, 2);
         ctx.fillStyle = '#66727f'; ctx.fillRect(x + 2, -3, 1, 1);
@@ -1372,7 +1801,7 @@
    * Crawling round the edge: drawn in 2 px strips (like the vent crawl), each one placed on the loop at its own
    * point along his spine and turned to match, so round a corner his body bends through it a bit at a time.
    */
-  function drawBent(W) {
+  function drawBent(W, xenoSprite) {
     const c = b.climb;
     for (let col = 0; col < XPW; col += STRIP) {
       const u = col - XPW / 2 + STRIP / 2, at = perimAt(c.wa, b.s + c.d * u); // head first (sprite +x) along d
@@ -1401,7 +1830,7 @@
     const w = x ? WIN_W : GW * SCALE, h = x ? WIN_H : GH * SCALE;
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    xenoKey = '';
+    xCache.clear(); xFrom = null; xCur = null; xParts.length = 0;
     curFrame = null;
   }
 
@@ -1502,7 +1931,7 @@
     const moved = b.homeId != null && id !== b.homeId;
     b.homeId = id;
     if (!moved) return false;
-    say(xenoOn() ? pick(['new hunting ground…', '*sniff sniff*', 'hsss…', '…']) : pick(['ooh, new screen!', 'where am i?', 'hello, other side!', 'nice view!', 'made it!']), 2.4);
+    if (!xenoOn()) say(pick(['ooh, new screen!', 'where am i?', 'hello, other side!', 'nice view!', 'made it!']), 2.4);
     setState('look', 2.6);
     return true;
   }
@@ -1531,7 +1960,7 @@
     if (pomo.phase === 'focus') return setState('work'); // sits at his laptop until the session ends
     if (napAllowed() && idleSeconds >= SLEEP_AFTER) return goSleep(false);
     // on a call: sit still and say nothing (your screen might be shared)
-    if (inMeeting()) return setState(Math.random() < 0.6 ? 'sit' : 'idle', rand(15, 40));
+    if (inMeeting()) return xenoOn() && !b.life ? startStill(rand(15, 40)) : setState(Math.random() < 0.6 ? 'sit' : 'idle', rand(15, 40));
     // Wick, now and then, just because: vibes
     if (settings.character === 'wick' && maybeExcite('vibes')) return;
     // CA/RE/TKR's CORE is drafting: keep the tracker on it until the draft lands
@@ -1544,10 +1973,13 @@
       say(pick(['hmm…', 'ooh, good question', 'interesting…', '✻ ✻ ✻', '*takes notes*', 'i knew that one!']), 3);
       return setState('think', 5);
     }
-    const options = [['idle', 25], ['look', 14], ['sit', 14], ['stretch', 6], ['wave', 3]];
+    const xa = b.agit;
+    // Xeno mostly keeps dead still and watches, and hisses more the more you've wound him up
+    const options = xenoOn() ? [['still', 24 - xa * 10], ['idle', 8], ['look', 3], ['sit', 7 * (1 - xa)], ['stretch', 1.5], ['wave', 1 + xa * 8]]
+      : [['idle', 25], ['look', 14], ['sit', 14], ['stretch', 6], ['wave', 3]];
     const mailMode = settings.reactToApps && activity.kind === 'mail';
     const shipMode = caretakerFront() || underShip();
-    if (!settings.stayPut) options.push(['walk', claudeMode() || mailMode || shipMode ? 15 : 38]); // settles down in Claude / Outlook / CA/RE/TKR
+    if (!settings.stayPut) options.push(['walk', claudeMode() || mailMode || shipMode ? 15 : xenoOn() ? 28 : 38]); // settles down in Claude / Outlook / CA/RE/TKR
     if (!settings.stayPut && neighbours().length && !mailMode && !shipMode && !(xenoOn() && (now - lastVent < 60 || b.life))) options.push(['travel', 4]);
     if (shipMode) options.push(['track', 45]); // motion tracker out while the ship's computer is up
     if (ccWorking.size) options.push(['help', 30]);                       // typing along while Claude Code works
@@ -1555,24 +1987,32 @@
     if (claudeMode()) options.push(['think', 10]);
     if (mailMode) options.push(['coffee', 70]); // keeps going back to his mug
     if (settings.character === 'kami' && !inMeeting()) options.push(['fold', 6]); // practises a fold now and then
-    if (xenoOn() && !b.life) { // crawls the walls, stalks your cursor, uses the vents, shows off his tail
-      if (!settings.stayPut && !inMeeting()) options.push(['climb', 16]);
-      if (!settings.stayPut && !inMeeting() && now - lastVent > 60) options.push(['vent', 3]);
-      if (!inMeeting() && ptr && now - ptr.t < 1.5) options.push(['stalk', 12]);
-      options.push(['tail', 8], ['rise', 12]);
-    } else if (xenoOn()) options.push(['tail', 6], ['rise', 8]); // a youngster: floor only for now
+    if (xenoOn() && !b.life) { // crawls the walls, hunts your cursor, uses the vents
+      const hunt = !inMeeting() && ptr && now - ptr.t < 1.5 && displayAt(ptr.x, ptr.y) === displayAt(b.fx, b.fy);
+      if (!settings.stayPut && !inMeeting()) options.push(['climb', 8]);
+      if (!settings.stayPut && !inMeeting() && now - lastVent > 60) options.push(['vent', 4]);
+      if (hunt) {
+        options.push(['stalk', 10 + xa * 14]);
+        if (!settings.stayPut) options.push(['ambush', 4 + xa * 4]);
+        if (xa > 0.55 && !settings.stayPut) options.push(['charge', xa * 12]);
+      }
+      options.push(['tail', 2.5], ['rise', 5]);
+    } else if (xenoOn()) options.push(['tail', 6], ['rise', 8], ['still', 8]); // a youngster: floor only for now
     let r = Math.random() * options.reduce((s, o) => s + o[1], 0);
     let choice = options[0][0];
     for (const [name, w] of options) { if ((r -= w) < 0) { choice = name; break; } }
 
     switch (choice) {
       case 'travel': {
-        if (xenoOn()) { const n = pick(neighbours()); if (n && startVent(n.d.id)) return; return setState('idle', rand(3, 8)); }
+        if (xenoOn()) { const n = pick(neighbours()); if (n && startVent(n.d.id, rand(6, 25))) return; return startStill(); }
         if (startTrip()) return; return setState('idle', rand(3, 8));
       }
       case 'climb': if (startClimb()) return; return setState('idle', rand(3, 8));
       case 'vent': if (startVent(null)) return; return setState('idle', rand(3, 8));
       case 'stalk': if (startStalk()) return; return setState('look', 2.6);
+      case 'still': return startStill();
+      case 'ambush': if (startAmbush()) return; return startStill();
+      case 'charge': if (startCharge()) return; return startStill();
       case 'tail': return setState('tailtrick', 3.4);
       case 'rise': return setState('rise', rand(3, 7));
       case 'fold': if (startFold()) return; return setState('idle', rand(3, 8));
@@ -1631,22 +2071,26 @@
   function pet() {
     if (pomo.phase === 'awaiting' && desk) return desk.pomo('start'); // break's over: click = next focus
     if (asleep()) return wake();
-    if (xenoOn() && offFloor()) return startHiss(true); // poking him on the wall: hiss
+    if (xenoOn() && offFloor()) { winding(0.2); return startHiss(true); } // poking him on the wall: hiss
     if (airborne() || b.state === 'waking') return;
     if (ccAlert) { ccAlert = null; say('go check on claude! ✻', 2); return setState('pet', 1.3); }
     if (nudge) return nudgeDone();
     stats.pets++;
     petCount = now - lastPetAt < 1.5 ? petCount + 1 : 1;
     lastPetAt = now;
-    if (xenoOn()) say(petCount >= 4 ? '*click click click*' : pick(['♥', '*click*', 'hss ♥']), 1.3, petCount >= 4 ? '' : 'heart');
-    else if (petCount >= 4) say('hehe!', 1.3);
+    if (xenoOn()) { // he doesn't like it: an inner-jaw snap at your finger, and keep it up and he hisses
+      winding(0.22);
+      if (b.agit > 0.7 || petCount >= 3) { startHiss(true); return; }
+      xs.chitter();
+    } else if (petCount >= 4) say('hehe!', 1.3);
     else say('♥', 1.3, 'heart');
-    setState('pet', 1.3);
+    setState('pet', xenoOn() ? 1 : 1.3);
   }
 
   function update(dt) {
     b.t += dt;
     if (!airborne()) b.fy = groundY();
+    if (xenoOn() && !lifeBusy()) { tickMood(dt); tickTail(dt); xAmbient(dt); }
     if (b.state === 'patrol') b.gait += (WALK_SPEED * 1.3 * dt) / PROWL_STRIDE;
 
     switch (b.state) {
@@ -1655,17 +2099,22 @@
         if (xenoOn()) { // a slow, smooth prowl, or a burst of speed that eases off as he arrives
           const top = b.sprint ? SPRINT_SPEED : PROWL_SPEED;
           const v = top * Math.min(1, 0.3 + b.t / (b.sprint ? 0.35 : 0.6)) * (b.sprint ? clamp(Math.abs(b.targetX - b.fx) / 90, 0.15, 1) : 1);
+          if (!b.sprint && xHesitate(dt)) break; // a foot held in the air, the head snapping round… then on
           b.fx += dir * v * dt;
           b.gait += (v * dt) / (b.sprint ? SPRINT_STRIDE : PROWL_STRIDE);
         } else b.fx += dir * WALK_SPEED * dt;
         if (Math.sign(b.targetX - b.fx) !== dir || b.t >= b.dur) {
+          if (xenoOn() && !b.trip && Math.sign(b.targetX - b.fx) === dir) { // ran out of time (hesitating): stop where he is
+            b.fx = clamp(b.fx, ...walkBounds()); b.sprint = false; setState('idle', rand(1.5, 4)); break;
+          }
           if (b.trip) {
             b.fx = b.targetX;
             say('?', 1.2);
             setState('peek', 2.0); // keeps b.trip
           } else {
             b.fx = clamp(b.targetX, ...walkBounds());
-            if (xenoOn() && b.sprint) { b.sprint = false; setState('freeze', rand(1.2, 2.6)); } // skids into a low crouch
+            if (xenoOn() && b.sprint) { b.sprint = false; b.tickNext = now; setState('freeze', rand(1.2, 2.6)); } // skids into a low crouch
+            else if (xenoOn() && Math.random() < 0.55) startStill(rand(2.5, 7));
             else setState('idle', rand(1.5, 4));
           }
         }
@@ -1676,6 +2125,7 @@
         if (!c) { setState(dropOff()); break; }
         const top = c.fast ? SCURRY_SPEED : CLIMB_SPEED;
         const v = top * Math.min(1, 0.25 + b.t / 0.3) * (c.fast ? clamp(c.left / 80, 0.3, 1) : 1); // burst off, ease to a stop
+        if (!c.fast && b.flat && xHesitate(dt)) break;
         b.s += c.d * v * dt;
         c.left -= v * dt;
         b.gait += (v * dt) / (c.fast ? SPRINT_STRIDE : PROWL_STRIDE);
@@ -1689,28 +2139,84 @@
         }
         if (c.left <= 0) {
           if (!b.flat) c.left = 1; // never stop half round a corner: carry on till he's straight
-          else if (offFloor()) setState('cling', rand(1.2, 3.5));
+          else if (c.ambush && b.surf === 'ceil') { c.ambush = false; b.tickNext = now; setState('lurk', rand(18, 45)); }
+          else if (offFloor()) { b.tickNext = now; setState('cling', rand(1.2, 3.5)); }
           else { b.climb = null; setState('idle', rand(2, 5)); }
         }
         break;
       }
-      case 'stalk': { // creep after the cursor; too close and he hisses
+      case 'stalk': { // creep after the cursor, but only while it isn't coming his way; too close and he hisses
         const fresh = ptr && now - ptr.t < 1.5;
-        if (!fresh || displayAt(ptr.x, ptr.y) !== displayAt(b.fx, b.fy)) { b.stalkMove = false; setState('look', 2); break; }
-        const dx = ptr.x - b.fx;
+        if (!fresh || displayAt(ptr.x, ptr.y) !== displayAt(b.fx, b.fy)) { b.stalkMove = false; startStill(rand(2, 4)); break; }
+        const dx = ptr.x - b.fx, sp = Math.hypot(ptrVel.x, ptrVel.y);
         b.facing = dx > 0 ? 1 : -1;
         b.stalkMove = false;
-        if (!b.pounce && b.t > 2.5 && Math.abs(dx) < 340 && Math.random() < dt * 0.6) b.pounce = true; // and... go
-        if (b.t > 0.9 && Math.abs(dx) > (b.pounce ? 90 : 120)) {
-          const v = b.pounce ? POUNCE_SPEED : STALK_SPEED * (Math.abs(dx) > 450 ? 2.5 : 1);
+        // you're "looking": the cursor heading toward him, or darting about nearby. He stops dead mid-step until it settles.
+        const watched = ptrVel.x * -Math.sign(dx) > 50 || (sp > 260 && Math.abs(dx) < 450);
+        if (!b.pounce && watched) b.stalkFrozen = Math.max(b.stalkFrozen || 0, rand(0.5, 1.1));
+        if (b.stalkFrozen > 0) b.stalkFrozen -= dt;
+        // the cursor sitting still nearby is an invitation
+        b.ptrStill = sp < 25 ? (b.ptrStill || 0) + dt : 0;
+        if (!b.pounce && b.t > 2 && b.ptrStill > 1.1 && Math.abs(dx) < 360 && Math.random() < dt * (0.5 + b.agit * 1.2)) b.pounce = true; // and... go
+        if (b.t > 0.9 && Math.abs(dx) > (b.pounce ? 90 : 120) && (b.pounce || !(b.stalkFrozen > 0))) {
+          const v = b.pounce ? POUNCE_SPEED : STALK_SPEED * (Math.abs(dx) > 450 ? 2.5 : 1) * (1 + b.agit);
           const [lo, hi] = walkBounds();
           const nx = clamp(b.fx + Math.sign(dx) * v * dt, lo, hi);
           b.stalkMove = nx !== b.fx;
           b.gait += Math.abs(nx - b.fx) / (b.pounce ? SPRINT_STRIDE : 22);
           b.fx = nx;
-        } else if (b.pounce) { b.pounce = false; b.stalkMove = false; startHiss(true); break; }
+        } else if (b.pounce && b.t > 0.9) { b.pounce = false; b.stalkMove = false; winding(0.1); startHiss(true); break; }
         if (b.t > 0.9 && Math.hypot(ptr.x - b.fx, ptr.y - (b.fy - 30)) < 95) { b.stalkMove = false; b.pounce = false; startHiss(true); break; }
         if (b.t >= b.dur && !b.pounce) { b.stalkMove = false; chooseNext(); }
+        break;
+      }
+      case 'still': case 'freeze': case 'cling': // watching; drool gathering
+        if (offFloor() && Math.random() < dt * 0.18) xDrool(true);
+        if (b.t >= b.dur) chooseNext();
+        break;
+      case 'lurk': { // up on the ceiling over the cursor, waiting for it to pass underneath
+        const fresh = ptr && now - ptr.t < 1.5 && displayAt(ptr.x, ptr.y) === displayAt(b.fx, b.fy);
+        if (Math.random() < dt * 0.3) xDrool(true);
+        if (!fresh) { if (b.t > 5 || b.t >= b.dur) nextClimbLeg(); break; }
+        const dx = ptr.x - b.fx, below = ptr.y > b.fy + 50, sp = Math.hypot(ptrVel.x, ptrVel.y);
+        if (below && Math.abs(dx) < 46 && b.t > 1.5 && Math.random() < dt * (3 + b.agit * 6)) { // drop on it
+          b.ambushDrop = true;
+          xs.hiss(false);
+          winding(0.2);
+          setState(dropOff());
+          b.vx = clamp(dx * 2, -120, 120);
+          break;
+        }
+        // drift along the ceiling to keep over it, but freeze while it's moving
+        if (Math.abs(dx) > 70 && sp < 160 && b.climb) {
+          const q = perim(b.climb.wa), M = XPW / 2 + 6, d = Math.sign(dx);
+          const s = clamp(b.s + d * STALK_SPEED * 1.6 * dt, q.sCeil + M, q.sCeil + q.fw - M);
+          if (s !== b.s) { b.climb.d = d; b.s = s; placeOnPerim(); b.gait += (STALK_SPEED * 1.6 * dt) / 22; b.lurkMove = true; } else b.lurkMove = false;
+        } else b.lurkMove = false;
+        if (b.t >= b.dur) nextClimbLeg();
+        break;
+      }
+      case 'edgepeek': { // just his head round the side of the screen
+        const pk = b.peek;
+        if (!pk) { chooseNext(); break; }
+        if (pk.phase === 'in') { // ease in, low and slow
+          const nx = b.fx - pk.side * 24 * dt;
+          b.gait += (24 * dt) / 22;
+          b.fx = pk.side < 0 ? Math.min(nx, pk.in) : Math.max(nx, pk.in);
+          if (b.fx === pk.in) { pk.phase = 'watch'; b.tickNext = now; }
+        } else if (pk.phase === 'watch') {
+          if (b.t >= b.dur) pk.phase = Math.random() < 0.5 + b.agit * 0.3 ? 'come' : 'back';
+        } else if (pk.phase === 'back') { // pulls back out of sight, quick, and he's in the ducts again
+          b.fx += pk.side * 160 * dt;
+          b.gait += (160 * dt) / SPRINT_STRIDE;
+          if ((b.fx - pk.out) * pk.side >= 0) { b.peek = null; b.ventFrom = b.fx; b.clankAt = now + rand(1, 3); b.ventAway = 0; setState('invent', rand(12, 40)); }
+        } else { // comes on in, prowling
+          const [lo, hi] = walkBounds();
+          b.peek = null;
+          b.targetX = pk.side < 0 ? clamp(pk.edge + rand(160, 420), lo, hi) : clamp(pk.edge - rand(160, 420), lo, hi);
+          b.facing = -pk.side; b.sprint = false;
+          setState('walk', Math.abs(b.targetX - b.fx) / PROWL_SPEED + 8);
+        }
         break;
       }
       case 'ventin': // the cover slides off the hole ahead of him, he noses over the edge and crawls down it
@@ -1722,11 +2228,37 @@
           b.ventDist += v;
           b.gait += v / PROWL_STRIDE;
         }
-        if (b.ventDist >= VENT_DIVE) {
-          ventArrive();
-          setState('ventout', 99);
-          b.vent = 1; b.ventIn = false; b.ventDist = -VENT_DIVE; b.ventShift = 0; b.ventOpen = 1;
+        if (b.ventDist >= VENT_DIVE) { // gone: somewhere in the ducts now
+          b.vent = 0; b.ventDist = 0;
+          b.ventFrom = b.fx;
+          b.clankAt = now + rand(1.2, 3);
+          setState('invent', Math.max(1.8, b.ventAway || 0));
         }
+        break;
+      case 'invent': { // out of sight: knocking about in the ducts, the sound wandering toward where he'll come out
+        if (now >= b.clankAt) {
+          const dest = displays.find((d) => d.id === b.ventTo) || displayAt(b.fx, b.fy);
+          const u = clamp(b.t / b.dur, 0, 1), x = b.ventFrom + (dest.wa.x + dest.wa.width / 2 - b.ventFrom) * u + rand(-300, 300);
+          const quiet = Math.random() < 0.4;
+          xs.clank(x, quiet ? 0.4 : rand(0.7, 1.1));
+          if (!quiet && Math.random() < 0.35) setTimeout(() => xs.clank(x + rand(-40, 40), 0.5), rand(140, 320)); // a scrabble
+          b.clankAt = now + rand(2.5, 9);
+        }
+        if (b.t >= b.dur) {
+          if (ventArrive(b.dur > 6)) break; // peeking in round the edge of the screen instead
+          // a vent somewhere rattles... and then he comes out of it
+          b.vent = 1; b.ventIn = false; b.ventDist = -VENT_DIVE; b.ventShift = 0; b.ventOpen = 0;
+          b.rattleAt = now;
+          setState('ventrattle', b.dur > 6 ? rand(1.4, 2.4) : 0.5);
+        }
+        break;
+      }
+      case 'ventrattle': // the cover shudders (and dust shakes loose), then slides aside
+        b.vent = 1;
+        b.ventOpen = smooth((b.t - (b.dur - 0.35)) / 0.35);
+        if (now >= b.rattleAt && b.t < b.dur - 0.35) { xs.clank(b.fx, rand(0.35, 0.6), true); b.rattleAt = now + rand(0.07, 0.2); }
+        if (Math.random() < dt * 14 && b.t < b.dur - 0.3) xDust();
+        if (b.t >= b.dur) { b.ventOpen = 1; setState('ventout', 99); }
         break;
       case 'ventout': // up out of a hole somewhere else, nose first, levelling off; the cover slides back
         b.ventIn = false;
@@ -1904,6 +2436,8 @@
         }
         if (b.t >= b.dur) {
           b.squash = 0;
+          if (xenoOn() && !b.life && (b.ambushDrop || b.agit > 0.7)) { b.ambushDrop = false; b.greeting = null; arrived(); startHiss(true); break; } // landed on you / furious at being thrown
+          b.ambushDrop = false;
           const moved = arrived();
           if (b.greeting) { say(b.greeting, 2.2); b.greeting = null; setState('wave', 2.2); }
           else if (!moved && underShip()) startTrack(true); // dropped under CA/RE/TKR: tracker out straight away
@@ -1928,11 +2462,11 @@
     b.overId = overId;
 
     // Xeno: put your cursor on him and he may well hiss at it
-    if (xenoOn() && hovering && !wasHovering && !drag && !asleep() && ['idle', 'look', 'sit', 'walk', 'cling', 'stalk', 'track', 'tailtrick', 'rise', 'freeze'].includes(b.state) && Math.random() < 0.6) startHiss(false);
+    if (xenoOn() && hovering && !wasHovering && !drag && !asleep() && !lifeBusy()) xHovered();
     wasHovering = hovering;
     // still growing: once it's time, the next calm moment on the floor is a growth spurt
     if ((b.life === 'young1' || b.life === 'young2') && now >= b.lifeUntil && !drag && !offFloor()
-      && ['idle', 'look', 'sit', 'rise', 'tailtrick', 'freeze'].includes(b.state)) setState('molt', 1.5);
+      && ['idle', 'look', 'sit', 'rise', 'tailtrick', 'freeze', 'still'].includes(b.state)) setState('molt', 1.5);
 
     // blinking
     if (now >= nextBlink) { blinkUntil = now + 0.13; nextBlink = now + rand(2, 6); }
@@ -2181,7 +2715,7 @@
   }
 
   function overBuddy(cx, cy) {
-    if (xenoOn() && lifeBusy()) return false; // an egg, a larva: clicks go through to whatever's under them
+    if (xenoOn() && (lifeBusy() || XHIDDEN.has(b.state))) return false; // an egg, a larva, or he's in the ducts: clicks go through
     if (xenoOn()) { // his pixels on the full-window canvas (a 5×5 neighbourhood: his legs are thin)
       const r = canvas.getBoundingClientRect(), x = Math.round(cx - r.left), y = Math.round(cy - r.top);
       if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) return false;
@@ -2243,7 +2777,8 @@
     if (!drag.moved && Math.hypot(e.screenX - drag.sx, e.screenY - drag.sy) > 5) {
       drag.moved = true;
       if (offFloor()) { unstick(); b.climb = null; drag.ox = e.screenX - b.fx; drag.oy = e.screenY - b.fy; } // pulled off the wall
-      b.vent = 0;
+      b.vent = 0; b.peek = null; b.ambushDrop = false;
+      if (xenoOn()) { winding(0.3); xs.hiss(true); }
       if (asleep() && desk) desk.setSleeping(false);
       b.hop = 0;
       b.squash = 0;
@@ -2273,6 +2808,7 @@
       const dt = Math.max(16, z.t - a.t) / 1000;
       b.vx = clamp((z.x - a.x) / dt, -1400, 1400);
       b.vy = clamp((z.y - a.y) / dt, -1400, 1400);
+      if (xenoOn() && Math.hypot(b.vx, b.vy) > 700) winding(0.25);
     }
     // dropped onto the CA/RE/TKR window: bio-scan
     const r = ct.connected && ct.rect;
@@ -2361,7 +2897,7 @@
   // ---------------------------------------------------------------- reacting to what you're doing
   const inMeeting = () => settings.reactToApps && activity.kind === 'meeting';
   const claudeMode = () => settings.reactToApps && activity.kind === 'claude';
-  const CALM = ['idle', 'look', 'sit', 'walk', 'help', 'think', 'track'];
+  const CALM = ['idle', 'look', 'sit', 'walk', 'help', 'think', 'track', 'still'];
   const calm = () => CALM.includes(b.state) && !b.trip && !hiddenByUser;
   const COOLDOWN = { claude: 480, code: 1500, mail: 900, chat: 1800, video: 1200, caretaker: 600 }; // seconds between reactions per app kind
 
@@ -2751,7 +3287,13 @@
     desk.onActivity(onActivity);
     desk.onClaudeCode(onClaudeCode);
     desk.onCaretaker(onCaretaker);
-    if (desk.onPointer) desk.onPointer((c) => { ptr = { x: c.x, y: c.y, t: now }; });
+    if (desk.onPointer) desk.onPointer((c) => {
+      if (ptr && now - ptr.t > 0.02 && now - ptr.t < 0.6) { // how fast it's going (smoothed): he reacts to the cursor coming at him
+        const dt = now - ptr.t;
+        ptrVel = { x: ptrVel.x * 0.4 + ((c.x - ptr.x) / dt) * 0.6, y: ptrVel.y * 0.4 + ((c.y - ptr.y) / dt) * 0.6 };
+      } else if (!ptr || now - ptr.t >= 0.6) ptrVel = { x: 0, y: 0 };
+      ptr = { x: c.x, y: c.y, t: now };
+    });
     if (desk.onHugEnded) desk.onHugEnded(onHugEnded);
     desk.onVisible((v) => {
       hiddenByUser = !v;
@@ -2779,7 +3321,15 @@
       else if (c.type === 'leapnow') { const n = neighbours()[0]; if (n && !airborne() && !asleep()) leap({ dir: n.dir, destId: n.d.id }); } // test aid
       else if (c.type === 'fold') { if (asleep()) wake(); else startFold(); }
       else if (c.type === 'climb') { if (asleep()) wake(); else if (!airborne()) startClimb(!!c.corner); } // test aid
-      else if (c.type === 'vent') { if (asleep()) wake(); else startVent(c.dest === 'other' && neighbours()[0] ? neighbours()[0].d.id : null); } // test aid
+      else if (c.type === 'vent') { if (asleep()) wake(); else startVent(c.dest === 'other' && neighbours()[0] ? neighbours()[0].d.id : null, c.away); } // test aid
+      else if (c.type === 'ambush' && xenoOn()) { if (asleep()) wake(); else if (!airborne()) startAmbush(true); }
+      else if (c.type === 'charge' && xenoOn() && !airborne() && !asleep()) { if (!startCharge()) startStill(); } // test aid
+      else if (c.type === 'still' && xenoOn() && !airborne() && !asleep()) startStill(c.secs || 15); // test aid
+      else if (c.type === 'edgepeek' && xenoOn() && !airborne() && !asleep()) { // test aid: peek in from a free side of this screen
+        const wa = currentWa(), sides = [-1, 1].filter((s) => !edgeShared(wa, s));
+        if (sides.length) startEdgePeek(wa, sides[0]);
+      }
+      else if (c.type === 'agit' && xenoOn()) b.agit = clamp(Number(c.value) || 0, 0, 1); // test aid
       else if (c.type === 'hiss') startHiss(true); // test aid
       else if (c.type === 'sprint' && xenoOn() && !airborne() && !asleep()) { // test aid: sprint to the far side
         const [lo, hi] = walkBounds();
@@ -2795,7 +3345,7 @@
       else if (c.type === 'wake') wake();
       else if (c.type === 'travel') {
         if (asleep()) wake();
-        else if (xenoOn()) { const n = neighbours()[0]; if (!n || !startVent(n.d.id)) say(n ? 'not now.' : '…no other screen.', 1.8); }
+        else if (xenoOn()) { const n = neighbours()[0]; if (n && !airborne()) startVent(n.d.id, rand(2, 4)); } // on request: a quick trip
         else if (!(settings.character === 'kami' ? flyNow() : startTrip())) say('no other screen?', 1.8);
       }
       else if (c.type === 'wave' && xenoOn() && !asleep() && !drag) startHiss(true);
@@ -2810,7 +3360,7 @@
   /** Switched buddies from the menu (or at start-up): new look, new tray icon, and a hello from the newcomer. */
   function characterChanged(greet) {
     if (!xenoOn() && b.life) { endHug(); b.life = null; corpse = null; husk = null; reportLife(); setState('fall'); } // the cycle ends with him
-    if (!xenoOn() && (offFloor() || XENO_STATES.includes(b.state))) { unstick(); b.climb = null; b.vent = 0; setState('fall'); }
+    if (!xenoOn() && (offFloor() || XENO_STATES.includes(b.state))) { unstick(); b.climb = null; b.vent = 0; b.peek = null; b.ambushDrop = false; setState('fall'); }
     applyLayout();
     if (desk) desk.setTrayIcon(trayIconDataUrl());
     if (!greet || airborne() || hiddenByUser) return;

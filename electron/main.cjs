@@ -28,6 +28,7 @@ const DEFAULTS = {
   excite: 'rarely', // how often Wick gets excited and zooms around: off | rarely | sometimes | often
   xenoEgg: false, // Xeno starts each launch as an egg (his life cycle; see buddy.js)
   hugMinutes: 5,  // how long the clinger rides your cursor: 1 | 5 | 10
+  xenoNoises: true, // Xeno's ambient noises: chittering, breathing when you're close, clanking about in the vents
   life: null,     // where his life cycle is, so a restart picks it up: { stage: 'egg' | 'hug', left: seconds }
 };
 const CHARACTERS = [['claude', 'Claude (the crab)'], ['wick', 'Wick (the flame)'], ['kami', 'Kami (the paper frog)'], ['xeno', 'Xeno (the alien)']];
@@ -73,6 +74,7 @@ const pageSettings = () => ({
   excite: ['off', 'rarely', 'sometimes', 'often'].includes(settings.excite) ? settings.excite : 'rarely',
   xenoEgg: !!settings.xenoEgg,
   hugMinutes: [1, 5, 10].includes(settings.hugMinutes) ? settings.hugMinutes : 5,
+  xenoNoises: settings.xenoNoises !== false,
   life: settings.life && typeof settings.life === 'object' && ['egg', 'hug'].includes(settings.life.stage) ? settings.life : null,
   hugSecs: Number(process.env.BUDDY_HUG_SECS) || 0, // dev aids: a short cursor ride / quick growth spurts
   growSecs: Number(process.env.BUDDY_GROW_SECS) || 0,
@@ -542,6 +544,8 @@ function menuTemplate() {
     ...(pageSettings().character === 'xeno'
       ? [
         { label: 'Climb the walls', enabled: !!visible && !lifeStage, click: () => send('buddy:command', { type: 'climb' }) },
+        { label: 'Lurk on the ceiling', enabled: !!visible && !lifeStage, click: () => send('buddy:command', { type: 'ambush' }) },
+        { label: 'Creepy noises', type: 'checkbox', checked: settings.xenoNoises !== false, click: (i) => setSetting('xenoNoises', i.checked) },
         { label: 'Lay an egg now', enabled: !!visible, click: () => send('buddy:command', { type: 'egg' }) },
         ...(lifeStage === 'hug' ? [{ label: 'Pull it off', enabled: !!visible, click: () => send('buddy:command', { type: 'pulloff' }) }] : []),
         ...(lifeStage ? [{ label: 'Skip to grown up', enabled: !!visible, click: () => send('buddy:command', { type: 'adult' }) }] : []),
@@ -822,10 +826,12 @@ function createWindow() {
   // BUDDY_TEST=climbvent: up the wall at 3.5 s, then through a vent from up there at 20 s and 34 s
   if (process.env.BUDDY_TEST === 'climbvent') {
     setTimeout(() => send('buddy:command', { type: 'climb' }), 3500);
-    [20000, 34000].forEach((ms) => setTimeout(() => send('buddy:command', { type: 'vent' }), ms));
+    [20000, 34000].forEach((ms) => setTimeout(() => send('buddy:command', { type: 'vent', away: 4 }), ms));
   }
-  if (process.env.BUDDY_TEST === 'vent') setTimeout(() => send('buddy:command', { type: 'vent' }), 3500);
-  if (process.env.BUDDY_TEST === 'ventother') setTimeout(() => send('buddy:command', { type: 'vent', dest: 'other' }), 3500);
+  // (a test vent trip keeps him in the ducts 4 s; BUDDY_TEST=ventlong uses his normal, long time away)
+  if (process.env.BUDDY_TEST === 'vent') setTimeout(() => send('buddy:command', { type: 'vent', away: 4 }), 3500);
+  if (process.env.BUDDY_TEST === 'ventlong') setTimeout(() => send('buddy:command', { type: 'vent' }), 3500);
+  if (process.env.BUDDY_TEST === 'ventother') setTimeout(() => send('buddy:command', { type: 'vent', dest: 'other', away: 4 }), 3500);
   // BUDDY_TEST=hide: hides him at 3 s and brings him back at 5 s (as the tray icon / menu would)
   if (process.env.BUDDY_TEST === 'hide') [3000, Number(process.env.BUDDY_HIDE_MS || 5000)].forEach((ms) => setTimeout(toggleVisible, ms));
   // BUDDY_TEST=traymenu: hides him at 3 s, then pops the tray's menu at 5 s (at 1500,700) so "Show" can be picked by hand
@@ -840,8 +846,19 @@ function createWindow() {
   if (process.env.BUDDY_TEST === 'moves') {
     setTimeout(() => send('buddy:command', { type: 'rise' }), 3500);
     setTimeout(() => send('buddy:command', { type: 'sprint' }), 10000);
-    setTimeout(() => send('buddy:command', { type: 'vent' }), 17000);
+    setTimeout(() => send('buddy:command', { type: 'vent', away: 4 }), 17000);
   }
+  // BUDDY_TEST=ambush: Xeno scurries up to the ceiling over the cursor at 3.5 s and lurks there (put the cursor under him)
+  if (process.env.BUDDY_TEST === 'ambush') setTimeout(() => send('buddy:command', { type: 'ambush' }), 3500);
+  // BUDDY_TEST=charge: winds him right up and charges the cursor at 4 s (keep the cursor low on his screen, off to one side)
+  if (process.env.BUDDY_TEST === 'charge') {
+    setTimeout(() => send('buddy:command', { type: 'agit', value: 0.9 }), 3000);
+    setTimeout(() => send('buddy:command', { type: 'charge' }), 4000);
+  }
+  // BUDDY_TEST=still: dead still for 20 s from 3.5 s (move the cursor around him: his head ticks after it)
+  if (process.env.BUDDY_TEST === 'still') setTimeout(() => send('buddy:command', { type: 'still', secs: 20 }), 3500);
+  // BUDDY_TEST=edgepeek: peeks in round a free side of his screen at 3.5 s
+  if (process.env.BUDDY_TEST === 'edgepeek') setTimeout(() => send('buddy:command', { type: 'edgepeek' }), 3500);
   // BUDDY_TEST=egg lays Xeno's egg at 3 s; lifecycle also hatches it at 6 s without the cursor coming near
   // (pair with BUDDY_HUG_SECS for a short cursor ride and BUDDY_GROW_SECS for quick growth spurts).
   if (process.env.BUDDY_TEST === 'egg' || process.env.BUDDY_TEST === 'lifecycle') setTimeout(() => send('buddy:command', { type: 'egg' }), 3000);
@@ -901,7 +918,7 @@ function startCursorWatch() {
     const inside = p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
     if (inside || cursorInside) send('buddy:cursor', { x: p.x - b.x, y: p.y - b.y, inside });
     cursorInside = inside;
-    if (pageSettings().character === 'xeno' && ++pointerTick % 4 === 0) send('buddy:pointer', { x: p.x, y: p.y });
+    if (pageSettings().character === 'xeno' && ++pointerTick % 2 === 0) send('buddy:pointer', { x: p.x, y: p.y }); // 10×/s: he watches it closely
   }, 50);
 }
 
