@@ -1,0 +1,440 @@
+<title>Buddy Concept Sheet</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Silkscreen&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* Layout: a taskbar lineup up top (true scale), then one sheet per buddy: big animated hero + palette on the left, pose strip at in-app size on the right */
+:root{
+  --bg:#f5f2ee; --panel:#ece7e1; --tile:#e2dcd4; --ink:#201c18; --muted:#6c645b; --line:#d8d0c6;
+  --accent:#b85a3c; --taskbar:#cfc8be;
+  --display:"Silkscreen", "Courier New", monospace;
+  --body:"Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#15161a; --panel:#1c1e23; --tile:#26282e; --ink:#ece8e2; --muted:#9a948b; --line:#2f3239;
+  --accent:#e48a6a; --taskbar:#2b2e35; color-scheme:dark }}
+:root[data-theme="dark"]{
+  --bg:#15161a; --panel:#1c1e23; --tile:#26282e; --ink:#ece8e2; --muted:#9a948b; --line:#2f3239;
+  --accent:#e48a6a; --taskbar:#2b2e35; color-scheme:dark }
+
+body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15px;line-height:1.55;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:32px 56px}
+.wrap{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:40px}
+h1,h2{font-family:var(--display);font-weight:400;margin:0;text-wrap:balance;letter-spacing:.02em}
+h1{font-size:clamp(1.7rem,4vw,2.4rem);line-height:1.1}
+h2{font-size:1.6rem;line-height:1.1}
+.lede{margin:8px 0 0;color:var(--muted);max-width:62ch}
+canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges}
+
+/* lineup */
+.lineup{display:flex;flex-direction:column;gap:10px}
+.shelf{background:var(--panel);border-radius:8px;overflow-x:auto}
+.shelf-inner{display:flex;align-items:flex-end;gap:18px;padding:24px 20px 0;min-width:max-content}
+.who{display:flex;flex-direction:column;align-items:center;gap:6px}
+.who span{font-family:var(--display);font-size:12px;color:var(--muted)}
+.bar{height:14px;background:var(--taskbar);border-top:1px solid var(--line)}
+.note{font-size:13px;color:var(--muted)}
+
+/* sheets */
+.sheet{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:28px;padding-top:28px;border-top:1px solid var(--line)}
+@media (max-width:760px){.sheet{grid-template-columns:minmax(0,1fr)}}
+.hero{display:flex;flex-direction:column;gap:14px}
+.stage{background:var(--tile);border-radius:8px;display:flex;justify-content:center;align-items:flex-end;padding:20px 0 0;overflow:hidden}
+.stage canvas{max-width:100%;height:auto}
+.swatches{display:flex;flex-wrap:wrap;gap:8px}
+.sw{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.sw i{width:16px;height:16px;border-radius:3px;border:1px solid var(--line);display:block}
+.info{display:flex;flex-direction:column;gap:14px;min-width:0}
+.tag{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--accent);font-weight:600}
+.blurb{margin:0;max-width:60ch}
+.poses{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:12px}
+.pose{display:flex;flex-direction:column;gap:6px;min-width:0}
+.pose .tile{background:var(--tile);border-radius:6px;display:flex;justify-content:center;padding:6px 0 0}
+.pose b{font-size:13px;font-weight:600}
+.pose small{font-size:12px;color:var(--muted);line-height:1.4}
+@media (prefers-reduced-motion:reduce){.anim-note{display:none}}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Buddy Concept Sheet</h1>
+    <p class="lede">Four companions for Claude Buddy. Each is drawn on the same 22×14 grid as the crab, with flat colors and no outline, so they can use the same <code>buildGrid</code> approach. Pose tiles are at 5×, which is their real size on your taskbar.</p>
+  </header>
+
+  <section class="lineup" aria-label="Lineup at true size">
+    <div class="shelf"><div class="shelf-inner" id="lineup"></div><div class="bar"></div></div>
+    <div class="note">The lineup on a taskbar at 5×. The crab is the current buddy and sets the scale.</div>
+  </section>
+
+  <div id="sheets"></div>
+</div>
+
+<script>
+const GW = 22, GH = 14;
+const empty = () => Array.from({length: GH}, () => new Array(GW).fill(null));
+const rect = (g, x0, y0, w, h, c) => { for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) if (x >= 0 && x < GW && y >= 0 && y < GH) g[y][x] = c; };
+const dot = (g, x, y, c) => rect(g, x, y, 1, 1, c);
+
+/** ASCII rows -> grid, bottom-aligned so every buddy's feet sit on the taskbar. */
+function sprite(rows, pal){
+  const g = empty();
+  const rs = rows.map(r => r.padEnd(GW, '.').slice(0, GW));
+  while (rs.length && !/[^.]/.test(rs[rs.length - 1])) rs.pop();
+  const off = GH - rs.length;
+  rs.forEach((r, y) => [...r].forEach((ch, x) => { if (ch !== '.' && pal[ch] && y + off >= 0) g[y + off][x] = pal[ch]; }));
+  return g;
+}
+/** Paint ASCII rows over a grid at an absolute row. */
+function over(g, rows, pal, y0 = 0){
+  rows.forEach((r, y) => [...r].forEach((ch, x) => { if (ch !== '.' && pal[ch] && y + y0 < GH && x < GW) g[y + y0][x] = pal[ch]; }));
+  return g;
+}
+
+function draw(g, scale){
+  const c = document.createElement('canvas');
+  const dpr = window.devicePixelRatio || 1;
+  c.width = GW * scale * dpr; c.height = GH * scale * dpr;
+  c.style.width = GW * scale + 'px'; c.style.height = GH * scale + 'px';
+  paint(c, g, scale);
+  return c;
+}
+function paint(c, g, scale){
+  const dpr = window.devicePixelRatio || 1, cx = c.getContext('2d');
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cx.clearRect(0, 0, GW * scale, GH * scale);
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++) if (g[y][x]){ cx.fillStyle = g[y][x]; cx.fillRect(x * scale, y * scale, scale, scale); }
+}
+
+// ------------------------------------------------------------------ Claude (the current buddy, from buildGrid's idle pose)
+function crab(){
+  const g = empty(), o = '#d97757', e = '#1b1311';
+  rect(g, 6, 4, 12, 8, o);
+  [7, 9, 14, 16].forEach(x => rect(g, x, 12, 1, 2, o));
+  rect(g, 4, 8, 2, 2, o); rect(g, 18, 8, 2, 2, o);
+  rect(g, 8, 6, 1, 2, e); rect(g, 15, 6, 1, 2, e);
+  return g;
+}
+
+// ------------------------------------------------------------------ Wick
+// A little flame guy: his whole body is one flame. A rounded base rises into three tongues that sway
+// from frame to frame, so the silhouette itself flickers. Colours layer inward from the outline
+// (red rim, orange, yellow heart, white-hot core low down), and he has the crab's 1×2 dark eyes.
+const FP = { R:'#e2552b', T:'#b9321c', F:'#ff8a2a', Y:'#ffc444', y:'#fff0b0', E:'#3a1a0e', S:'#ffd36b', K:'#7a7a80',
+  r:'#a8401f', L:'#cbc5bb', l:'#9b948a', M:'#f3efe8' };
+// tongues: [base x, tip row, half-width at the base, sway at the tip]
+// Five tongues of different heights (a tall middle one, two mid, two low licks on the shoulders),
+// each leaning its own way so no two frames share a silhouette.
+const FRAMES = {
+  a:     [[10.5, 1, 3.2,  1.6], [8.2, 4, 1.4, -1.4], [13.0, 3, 1.4,  1.8], [6.2, 8, 1.0, -1.2], [15.0, 7, 1.0,  1.0]],
+  b:     [[10.5, 0, 3.2, -1.4], [8.0, 3, 1.4, -1.8], [13.2, 5, 1.4,  1.0], [6.0, 7, 1.0, -0.8], [15.2, 8, 1.0,  1.4]],
+  c:     [[10.5, 2, 3.2,  0.8], [7.8, 5, 1.4, -0.6], [13.4, 2, 1.4,  2.0], [6.4, 7, 1.0, -1.6], [14.8, 8, 1.0,  0.6]],
+  tall:  [[10.5, 0, 3.0,  1.8], [7.6, 0, 1.8, -2.3], [13.6, 1, 1.8,  2.5], [5.6, 3, 1.2, -2.5], [15.6, 3, 1.2,  2.5]],
+  bent:  [[10.5, 2, 2.4,  4.5], [8.2, 4, 1.4,  3.0], [13.2, 3, 1.4,  4.5], [6.6, 7, 1.0,  1.5], [15.0, 6, 1.0,  3.5]],
+  squash:[[10.5, 5, 3.0,  1.0], [7.4, 6, 1.6, -1.2], [13.6, 6, 1.6,  1.2], [5.6, 8, 1.1, -1.0], [15.6, 8, 1.1,  1.0]],
+  small: [[10.5, 6, 2.0,  1.0], [8.8, 8, 1.0, -0.8], [12.4, 7, 1.0,  1.0]],
+};
+// little bits of flame that break off above the tips: [x, y, colour]
+const BITS = {
+  a: [[12, 0, 'F'], [6, 3, 'R']],
+  b: [[8, 0, 'R'], [15, 2, 'F']],
+  c: [[10, 0, 'F'], [5, 2, 'R'], [16, 4, 'R']],
+  tall: [[9, 0, 'R'], [4, 1, 'F'], [17, 0, 'R']],
+  bent: [], squash: [[10, 3, 'F']], small: [[11, 4, 'R']],
+};
+function flameGuy(o = {}){
+  const g = empty(), small = !!o.small, squash = o.frame === 'squash';
+  const base = small ? { cy: 11.8, rx: 4.0, ry: 2.0 } : squash ? { cy: 11.4, rx: 6.6, ry: 2.5 } : { cy: 10.8, rx: 5.8, ry: 3.0 };
+  const on = Array.from({length: GH}, () => new Array(GW).fill(false));
+  const fill = (x, y) => { if (x >= 0 && x < GW && y >= 0 && y < GH) on[y][x] = true; };
+  // the rounded base, flattened where it sits on the taskbar
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++){
+    const dx = (x - 10.5) / base.rx, dy = (y - base.cy) / base.ry;
+    if (dx * dx + dy * dy <= 1 || (y === 13 && Math.abs(x - 10.5) <= base.rx * 0.75)) fill(x, y);
+  }
+  // the sides waver too: a pixel bulges out at a different height each frame
+  const WAVER = { a: [[4, 10], [17, 9]], b: [[4, 9], [17, 11]], c: [[4, 11], [17, 10]] };
+  (WAVER[o.frame] || []).forEach(([x, y]) => fill(x, y));
+  // tongues taper from the base up to swaying tips
+  // one solid body of flame tapering up from the base, so the tongues grow out of it instead of standing apart
+  const tongues = FRAMES[o.frame || 'a'];
+  {
+    const y0 = Math.round(base.cy), top = Math.min(...tongues.map(t => t[1])) + (small ? 1 : 2);
+    const lean = tongues[0][3] * 0.35;
+    for (let y = y0; y >= top; y--){
+      const t = (y0 - y) / Math.max(1, y0 - top);
+      const hw = base.rx * 0.92 * Math.sqrt(1 - t * t);   // a full dome that the tongues rise out of
+      const cx = 10.5 + lean * t * t;
+      for (let x = Math.round(cx - hw); x <= Math.round(cx + hw); x++) fill(x, y);
+    }
+  }
+  const streak = new Set();   // the hot yellow that runs up the middle of the bigger tongues
+  tongues.forEach(([x0, tip, w0, sway], i) => {
+    const y0 = Math.round(base.cy);
+    for (let y = y0; y >= tip; y--){
+      const t = (y0 - y) / Math.max(1, y0 - tip);
+      const hw = w0 * Math.pow(1 - t, 0.9);
+      const cx = x0 + sway * t * t;
+      const xa = Math.round(cx - hw), xb = Math.round(cx + hw);
+      if (xb < xa) fill(Math.round(cx), y); else for (let x = xa; x <= xb; x++) fill(x, y);
+      if (i < 3 && t < 0.6) streak.add(y * GW + Math.round(cx));
+    }
+  });
+  // colour by depth inside the outline: rim, then orange, then yellow, with a white-hot core low down
+  const depth = (x, y) => {
+    let d = 0;
+    for (let r = 1; r <= 3; r++){
+      const ok = [[r,0],[-r,0],[0,r],[0,-r]].every(([a, b]) => { const yy = y + b; return yy >= GH ? true : yy >= 0 && x + a >= 0 && x + a < GW && on[yy][x + a]; });
+      if (!ok) break; d = r;
+    }
+    return d;
+  };
+  const dim = c => o.dim ? ({ [FP.y]:FP.Y, [FP.Y]:FP.F, [FP.F]:FP.R, [FP.R]:FP.r, [FP.T]:FP.r })[c] : c;
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++){
+    if (!on[y][x]) continue;
+    const d = depth(x, y);
+    let c = d === 0 ? FP.R : d === 1 ? FP.F : FP.Y;
+    if (d >= 1 && streak.has(y * GW + x)) c = FP.Y;            // yellow licks up inside the tongues
+    if (d === 0 && y < base.cy - 4) c = FP.T;                  // tips cool to a deeper red
+    if (d >= 3 && y >= base.cy) c = FP.y;                      // white-hot heart down low
+    dot(g, x, y, dim(c));
+  }
+  for (const [x, y, k] of (BITS[o.frame || 'a'] || [])) if (!on[y][x]) dot(g, x, y, dim(FP[k]));
+  // face
+  const L = small ? 9 : 8, Rr = small ? 12 : 13, ey = o.ey ?? (small ? 11 : squash ? 11 : 10);
+  for (const x of [L, Rr]){
+    switch (o.eyes || 'open'){
+      case 'open':  rect(g, x, ey, 1, 2, FP.E); break;
+      case 'blink': dot(g, x, ey + 1, FP.E); break;
+      case 'wide':  rect(g, x, ey - 1, 1, 3, FP.E); break;
+      case 'down':  rect(g, x, ey + 1, 1, 2, FP.E); break;
+      case 'half':  dot(g, x, ey + 1, FP.E); break;
+      case 'happy': dot(g, x - 1, ey + 1, FP.E); dot(g, x, ey, FP.E); dot(g, x + 1, ey + 1, FP.E); break;
+      case 'closed': rect(g, x - 1, ey + 1, 2, 1, FP.E); break;
+    }
+  }
+  if (o.mouth === 'o') rect(g, 10, small ? 13 : 12, 2, 1, FP.E);
+  (o.sparks || []).forEach(([x, y]) => dot(g, x, y, FP.S));
+  (o.smoke || []).forEach(([x, y]) => dot(g, x, y, FP.K));
+  if (o.laptop){ rect(g, 5, 11, 12, 3, FP.L); rect(g, 5, 11, 12, 1, FP.l); rect(g, 10, 12, 2, 1, FP.M); }
+  return g;
+}
+const wick = {
+  idleA: flameGuy({ frame:'a' }),
+  idleB: flameGuy({ frame:'b' }),
+  idleC: flameGuy({ frame:'c' }),
+  blink: flameGuy({ frame:'c', eyes:'blink' }),
+  flare: flameGuy({ frame:'tall', eyes:'wide', sparks:[[3,2],[18,1],[2,6],[19,5],[16,0]] }),
+  help: flameGuy({ frame:'b', eyes:'down', ey:9, laptop:true }),
+  sputter: flameGuy({ frame:'bent', eyes:'wide', mouth:'o', smoke:[[17,0],[18,1],[19,0],[16,1]] }),
+  cheer: flameGuy({ frame:'tall', eyes:'happy', sparks:[[3,3],[18,2],[5,0],[17,5],[2,7]] }),
+  hi: flameGuy({ frame:'squash', eyes:'happy' }),
+  quiet: flameGuy({ frame:'small', small:true, eyes:'half' }),
+  sleep: flameGuy({ frame:'small', small:true, dim:true, eyes:'closed' }),
+};
+
+// ------------------------------------------------------------------ Kami
+// A chubby front-facing frog folded from two-tone kami: the centre crease splits a lit left plane from a
+// shaded right one, the eyes sit in folded triangle nubs, a white flap folds down as a bib, and the toes are folded points.
+const KP = { H:'#7fd0a1', G:'#45a477', D:'#2b6f50', W:'#f4f0e6', w:'#d9d1c1', E:'#1d2333', R:'#f2a3a0', O:'#d97757' };
+const seg = (g, y, x, s) => { [...s].forEach((ch, i) => { if (ch !== '.' && KP[ch]) dot(g, x + i, y, KP[ch]); }); return g; };
+const MIR = { H:'G', G:'D', D:'D', W:'w', w:'w', E:'E', R:'R' };     // the right half sits on the shaded side of the crease
+const KAMI_L = { // left half (cols 0-10), mirrored onto cols 11-21
+  2:"......H....", 3:".....WWH...", 4:"....HWEHH..", 5:"...HHWEHHHH",
+  6:"..HHHHHHHHH", 7:"..HHHHHHHHH", 8:"..HRRHHHHHE", 9:"..HHHHHHHWW",
+  10:"...HHHHHHHW", 11:"..WDDDDDDDD", 12:".WHH...HH..", 13:"WHH....H...",
+};
+function frog(o = {}){
+  const g = empty(), lift = o.lift || 0;
+  const put = (x, y, ch, l = lift) => { if (ch === '.') return; dot(g, x, y - l, KP[ch]); dot(g, 21 - x, y - l, KP[MIR[ch]]); };
+  for (const [y, row] of Object.entries(KAMI_L)){
+    if (o.hop && +y >= 12) continue;
+    [...row].forEach((ch, x) => put(x, +y, ch));
+  }
+  if (o.eyes && o.eyes !== 'open'){
+    [[5,3],[6,3],[5,4],[6,4],[5,5],[6,5]].forEach(([x, y]) => put(x, y, 'H'));
+    if (o.eyes === 'blink') { put(5, 5, 'E'); put(6, 5, 'E'); }
+    if (o.eyes === 'happy') { put(5, 4, 'E'); put(6, 3, 'E'); put(7, 4, 'E'); }
+  }
+  if (o.hop){ // legs stretched out below the lifted body
+    [[3,10,'H'],[2,11,'H'],[2,12,'H'],[1,13,'W'],[8,10,'H'],[8,11,'H'],[8,12,'W']].forEach(([x, y, c]) => put(x, y, c, 0));
+  }
+  if (o.wave){ dot(g, 1, 6, KP.H); dot(g, 1, 7, KP.H); dot(g, 0, 5, KP.W); }
+  return g;
+}
+const kami = {
+  idle: frog(),
+  blink: frog({ eyes:'blink' }),
+  hop: frog({ lift:2, hop:true, eyes:'happy' }),
+  wave: frog({ wave:true, eyes:'happy' }),
+  plane: (() => { const g = empty();
+    seg(g, 4, 2, "H"); seg(g, 5, 2, "HHH"); seg(g, 6, 3, "HHHHHH"); seg(g, 7, 4, "HHHHHHHHHHH");
+    seg(g, 8, 5, "WWWWWGGGGGGGGGGG"); seg(g, 9, 7, "DDDDDDDDDDD"); seg(g, 10, 9, "DDDDD");
+    dot(g, 17, 8, KP.E); return g; })(),
+  envelope: (() => { const g = empty();
+    seg(g, 5, 4, "GGGGGGGGGGGGGG");
+    seg(g, 6, 4, "W"); seg(g, 6, 5, "GGGGGGGGGGGG"); seg(g, 6, 17, "W");
+    seg(g, 7, 4, "WW"); seg(g, 7, 6, "GGGGGGGGGG"); seg(g, 7, 16, "WW");
+    seg(g, 8, 4, "WWW"); seg(g, 8, 7, "GGEGGEGG"); seg(g, 8, 15, "WWW");
+    seg(g, 9, 4, "WWWW"); seg(g, 9, 8, "GGGGGG"); seg(g, 9, 14, "WWWW");
+    seg(g, 10, 4, "WWWWW"); seg(g, 10, 9, "DGGD"); seg(g, 10, 13, "WWWWW");
+    seg(g, 11, 4, "WWWWWW"); seg(g, 11, 10, "DD"); seg(g, 11, 12, "WWWWWW");
+    seg(g, 12, 4, "wwwwwwwwwwwwww"); seg(g, 13, 5, "G"); seg(g, 13, 16, "G");
+    return g; })(),
+  crumple: (() => { const g = empty(), cols = [KP.H, KP.G, KP.W, KP.D, KP.G, KP.H, KP.D];
+    for (let y = 7; y < 14; y++) for (let x = 6; x < 17; x++){
+      const dx = x - 11, dy = y - 10.3;
+      if (dx * dx / 1.3 + dy * dy > 12) continue;
+      const k = Math.floor(((Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI)) * 7 + ((x + y) % 3) * 0.35) % 7;
+      dot(g, x, y, cols[k]);
+    }
+    rect(g, 9, 9, 1, 2, KP.E); rect(g, 13, 9, 1, 2, KP.E); return g; })(),
+  sleep: (() => { const g = empty();
+    seg(g, 11, 6, "HHHHHDGGGGGG"); seg(g, 12, 5, "HRHEEHGEEGRG"); seg(g, 13, 4, "DDDDDDDDDDDD"); return g; })(),
+  spark: seg(seg(seg(frog({ eyes:'happy' }), 0, 10, "O"), 1, 9, "OOO"), 2, 10, "O"),
+};
+
+// ------------------------------------------------------------------ Rove
+const RP = { C:'#ece4d2', K:'#3b3f46', W:'#8a8f98', T:'#2f9e9a', E:'#1b1f24', G:'#5ef0c8', N:'#41639f', n:'#9db5e0', U:'#b9b2a3', R:'#e2635b' };
+const rEyes = { open:"....CEGEGECCCCCCCC....", closed:"....CGGEGGCCCCCCCC....", dots:"....CGEGEGCCCCCCCC...." };
+const rBody = (eyes, mid) => [
+  "....CCCCCCCCCCCCCC....",
+  ...(mid || ["....CEEEEECCCCCCCC....", eyes, "....CEEEEECCTTCCCC...."]),
+  "....CCCCCCCCCCCCCC....",
+  "...KKKKKKKKKKKKKKKK...", "...KWKWKKWKKWKKWKWK...", "...KKKKKKKKKKKKKKKK..."];
+const rDish = [".............TT.TT....", "..............TTT.....", "...............K......", "...............K......"];
+function tilt(g, pivot, k){ // lift the front (left) end for a wheelie
+  const t = empty();
+  for (let y = 0; y < GH; y++) for (let x = 0; x < GW; x++){
+    if (!g[y][x]) continue;
+    const ny = y - Math.round(Math.max(0, pivot - x) * k);
+    if (ny >= 0) t[ny][x] = g[y][x];
+  }
+  return t;
+}
+const rove = {
+  idle: sprite([...rDish, ...rBody(rEyes.open)], RP),
+  track: sprite([".............TTTTT....", "...............K......", "...............K......", "......................",
+    ...rBody(null, ["....CEEEEECCEEEEEC....", "....CEGEGECCEGEEEC....", "....CEEEEECCEEGEEC...."])], RP),
+  charge: sprite(["...NnNnNnNnN..........", "...nNnNnNnNn..........", ".......K..............", ".......K..............", ...rBody(rEyes.closed)], RP),
+  wheelie: over(tilt(sprite([...rDish, ...rBody(rEyes.open)], RP), 18, 0.24), ["...................U..", "..................U.UU"], RP, 12),
+  call: sprite(["............TTTTT.....", ...rBody(rEyes.dots)], RP),
+  dock: over(sprite(["............TTTTT.....", ...rBody(rEyes.closed)], RP),
+    ["..WWWWWWWWGGWWWWWWWW..", ...Array(11).fill("..W................W..")], RP, 3),
+};
+
+// ------------------------------------------------------------------ Tube
+const TC = { A:'#d9cdb1', D:'#a8997a', S:'#183326', K:'#3b3f46', G:'#6cf08a', g:'#2f7a4a', W:'#f2efe6', B:'#3d6fd1', X:'#1b1f24', N:'#c9d6cc' };
+function tube(screen){
+  const g = empty();
+  rect(g, 5, 1, 12, 10, TC.A);       // case
+  rect(g, 6, 2, 10, 7, TC.S);        // screen, rows 2-8
+  dot(g, 14, 10, TC.D); dot(g, 16, 10, TC.D);  // knobs
+  rect(g, 6, 11, 10, 1, TC.D);       // base
+  rect(g, 7, 12, 1, 2, TC.D); rect(g, 14, 12, 1, 2, TC.D); // legs
+  [[17,10],[18,11],[18,12],[19,13],[20,13]].forEach(([x, y]) => dot(g, x, y, TC.K)); // cable tail
+  screen(g);
+  return g;
+}
+const eyes = (g, c = TC.G) => { rect(g, 8, 4, 1, 2, c); rect(g, 13, 4, 1, 2, c); };
+const tubeS = {
+  idle: tube(g => { eyes(g); rect(g, 10, 7, 2, 1, TC.G); }),
+  blink: tube(g => { dot(g, 8, 5, TC.G); dot(g, 13, 5, TC.G); rect(g, 10, 7, 2, 1, TC.G); }),
+  code: tube(g => { rect(g, 7, 3, 5, 1, TC.G); rect(g, 8, 4, 4, 1, TC.g); rect(g, 8, 5, 6, 1, TC.G); rect(g, 7, 6, 3, 1, TC.g); rect(g, 8, 7, 4, 1, TC.G); dot(g, 13, 7, TC.W); }),
+  alert: tube(g => { rect(g, 7, 3, 8, 6, TC.W); rect(g, 7, 3, 8, 1, TC.B); rect(g, 10, 4, 2, 2, TC.X); rect(g, 10, 7, 2, 1, TC.X); }),
+  standby: tube(g => { rect(g, 10, 5, 2, 1, TC.g); }),
+  saver: tube(g => { [[7,2,'G'],[12,3,'g'],[9,5,'G'],[14,6,'G'],[7,7,'g'],[11,8,'G'],[15,2,'g'],[13,8,'g']].forEach(([x, y, c]) => dot(g, x, y, TC[c])); }),
+  stat: tube(g => { let s = 7; for (let y = 2; y <= 8; y++) for (let x = 6; x <= 15; x++){ s = (s * 1103515245 + 12345) & 0x7fffffff; const r = s % 3; dot(g, x, y, r === 0 ? TC.N : r === 1 ? TC.g : TC.S); } }),
+  happy: tube(g => { dot(g, 7, 5, TC.G); dot(g, 8, 4, TC.G); dot(g, 9, 5, TC.G); dot(g, 12, 5, TC.G); dot(g, 13, 4, TC.G); dot(g, 14, 5, TC.G); rect(g, 9, 7, 4, 1, TC.G); }),
+};
+
+// ------------------------------------------------------------------ sheets
+const BUDDIES = [
+  { name:'Wick', tag:'Little flame guy · high energy', anim:[wick.idleA, wick.idleB, wick.idleC, wick.idleB, wick.idleA, wick.idleC, wick.blink, wick.idleB], ms:170,
+    blurb:'A small living flame with no arms or legs. His whole body is the fire: a rounded base that rises into three tongues, and every frame the tongues sway so his outline flickers. He has the crab\'s simple dark eyes so the two look like they belong together. He gets around by hopping, burns bigger when you are busy and shrinks low when things are quiet.',
+    pal:[['Rim','#e2552b'],['Flame','#ff8a2a'],['Heart','#ffc444'],['Sparks','#ffd36b'],['Eyes','#3a1a0e']],
+    poses:[
+      [wick.idleA,'Idle','His whole outline flickers through three shapes, and he blinks now and then.'],
+      [wick.flare,'Flare','Cursor nearby or a typing streak: he roars up tall and sparks fly.'],
+      [wick.help,'Helping','Code editor or Claude Code working: he burns behind his laptop with his eyes on the screen.'],
+      [wick.sputter,'Needs you','Claude Code permission prompt: his whole flame bends over sideways, he gasps and puffs smoke.'],
+      [wick.cheer,'Done!','Claude Code finished: a ^^ face and a burst of sparks.'],
+      [wick.hi,'Hi!','Greeting you when you come back: he squashes down wide and happy, then springs back up.'],
+      [wick.quiet,'On a call','Shrinks down to a small, quiet flame.'],
+      [wick.sleep,'Napping','Burns low and dim with his eyes closed, then flares back up when you return.'],
+    ]},
+  { name:'Kami', tag:'Jumping frog · folds into things', anim:[kami.idle, kami.idle, kami.blink, kami.idle, kami.hop, kami.idle], ms:520,
+    blurb:'A chubby little frog folded from two-tone kami. A crease down the middle splits a lit side from a shaded side, the big eyes sit in folded triangle nubs, a white flap folds down as a bib, and the toes are folded points. In Japanese, kaeru means both "frog" and "return", so it fits a buddy that greets you when you come back.',
+    pal:[['Lit side','#7fd0a1'],['Shaded side','#45a477'],['Fold shadow','#2b6f50'],['Paper back','#f4f0e6'],['Blush','#f2a3a0']],
+    poses:[
+      [kami.idle,'Idle','Front view, blush and all. The centre crease and the white bib show it is folded paper.'],
+      [kami.hop,'Hop','How it gets around: folded legs spring out and it bounces.'],
+      [kami.wave,'Kaeru!','Back from a nap or the other screen: it lifts a front leg and says "kaeru!"'],
+      [kami.plane,'Paper plane','Visiting the other screen: it refolds into a dart with the same green face and white underside, and glides across.'],
+      [kami.envelope,'Envelope','Outlook comes to the front: the white back becomes the envelope and the green flap carries its eyes.'],
+      [kami.crumple,'Crumpled','Flung or dropped hard: a faceted paper ball that unfolds with a fwip.'],
+      [kami.sleep,'Napping','Unfolds flat with its creases still showing.'],
+      [kami.spark,'Done!','Claude Code finished: it holds up a little folded ✻.'],
+    ]},
+  { name:'Rove', tag:'Tiny rover · built for CA/RE/TKR', anim:[rove.idle, rove.track], ms:900,
+    blurb:'A little survey rover on treads. Its dish antenna and the screen on its back cover the motion-tracker features without needing a handheld prop.',
+    pal:[['Hull','#ece4d2'],['Treads','#3b3f46'],['Dish','#2f9e9a'],['Screen','#5ef0c8'],['Solar','#41639f']],
+    poses:[
+      [rove.idle,'Idle','The dish slowly turns to follow your cursor.'],
+      [rove.track,'Tracking','CA/RE/TKR in front: the dish spins and blips show on its back screen.'],
+      [rove.charge,'Recharging','Outlook / coffee: it unfolds a solar panel and dozes in the light.'],
+      [rove.wheelie,'Wheelie','Visiting the other screen: it pops a wheelie, kicks up dust and jumps the gap.'],
+      [rove.call,'On a call','The dish folds flat and the screen shows three quiet dots.'],
+      [rove.dock,'Docked','Nap / hypersleep: it backs into a charging bay with a green light.'],
+    ]},
+  { name:'Tube', tag:'CRT critter · the most expressive', anim:[tubeS.idle, tubeS.idle, tubeS.idle, tubeS.blink], ms:500,
+    blurb:'A tiny beige CRT monitor with a cable tail. Its face is drawn on the screen, so any reaction can just be new pixels on the display.',
+    pal:[['Case','#d9cdb1'],['Trim','#a8997a'],['Tube','#183326'],['Phosphor','#6cf08a']],
+    poses:[
+      [tubeS.idle,'Idle','Phosphor eyes, with a blink now and then.'],
+      [tubeS.code,'Coding','Code editor or Claude Code working: lines scroll by with a blinking cursor.'],
+      [tubeS.alert,'Needs you','Claude Code permission prompt: a tiny ! dialog box.'],
+      [tubeS.standby,'On a call','The screen goes dark except for a dim standby dash.'],
+      [tubeS.saver,'Napping','Starfield screensaver.'],
+      [tubeS.stat,'Flung','Loses signal and the screen fills with static.'],
+      [tubeS.happy,'Done!','Claude Code finished: a ^^ face and a big grin.'],
+    ]},
+];
+
+const lineup = document.getElementById('lineup');
+[['Claude', crab()], ['Wick', wick.idleA], ['Kami', kami.idle], ['Rove', rove.idle], ['Tube', tubeS.idle]].forEach(([n, g]) => {
+  const d = document.createElement('div'); d.className = 'who';
+  const s = document.createElement('span'); s.textContent = n;
+  d.append(s, draw(g, 5)); lineup.append(d);
+});
+
+const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sheets = document.getElementById('sheets');
+sheets.style.cssText = 'display:flex;flex-direction:column;gap:40px';
+for (const bd of BUDDIES){
+  const sec = document.createElement('section'); sec.className = 'sheet';
+  const hero = document.createElement('div'); hero.className = 'hero';
+  const stage = document.createElement('div'); stage.className = 'stage';
+  const big = draw(bd.anim[0], 12); stage.append(big);
+  const sw = document.createElement('div'); sw.className = 'swatches';
+  bd.pal.forEach(([n, c]) => { const s = document.createElement('div'); s.className = 'sw'; s.innerHTML = `<i style="background:${c}"></i>${n} ${c}`; sw.append(s); });
+  hero.append(stage, sw);
+
+  const info = document.createElement('div'); info.className = 'info';
+  info.innerHTML = `<div class="tag">${bd.tag}</div><h2>${bd.name}</h2><p class="blurb">${bd.blurb}</p>`;
+  const poses = document.createElement('div'); poses.className = 'poses';
+  bd.poses.forEach(([g, t, cap]) => {
+    const p = document.createElement('div'); p.className = 'pose';
+    const tile = document.createElement('div'); tile.className = 'tile'; tile.append(draw(g, 5));
+    const b = document.createElement('b'); b.textContent = t;
+    const sm = document.createElement('small'); sm.textContent = cap;
+    p.append(tile, b, sm); poses.append(p);
+  });
+  info.append(poses);
+  sec.append(hero, info);
+  sheets.append(sec);
+
+  if (!reduce && bd.anim.length > 1){
+    let i = 0;
+    setInterval(() => { i = (i + 1) % bd.anim.length; paint(big, bd.anim[i], 12); }, bd.ms);
+  }
+}
+</script>

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Claude Buddy</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+  /* A sticky note for Wick's fire. Whatever is written here stays in this window: it is never sent,
+     logged or saved, and the window (in-memory session, spellcheck off) is destroyed after the toss. */
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  body { font: 15px/1.4 "Segoe Print", "Ink Free", "Comic Sans MS", "Segoe UI", sans-serif; color: #4a3f1c; }
+  .stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; padding-top: 14px; gap: 10px; }
+  .note {
+    position: relative; width: 210px; height: 200px; box-sizing: border-box; padding: 26px 16px 12px;
+    background: #fbe77a; border-radius: 2px; transform: rotate(-2deg);
+    box-shadow: 0 10px 18px rgba(0, 0, 0, .22), 0 1px 0 rgba(0, 0, 0, .06);
+    background-image: repeating-linear-gradient(transparent 0 23px, rgba(160, 130, 40, .28) 23px 24px);
+    background-position: 0 25px;
+    transition: transform .55s cubic-bezier(.5, -0.2, .7, 1), border-radius .55s, opacity .2s;
+    -webkit-app-region: drag;
+  }
+  .note::before { /* a strip of tape */
+    content: ""; position: absolute; top: -9px; left: 50%; width: 70px; height: 20px; transform: translateX(-50%) rotate(3deg);
+    background: rgba(255, 255, 255, .55); box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+  }
+  textarea {
+    width: 100%; height: 100%; border: 0; outline: 0; resize: none; background: transparent; padding: 0;
+    font: inherit; line-height: 24px; color: inherit; -webkit-app-region: no-drag;
+  }
+  textarea::placeholder { color: rgba(74, 63, 28, .5); }
+  .actions { display: flex; gap: 8px; transition: opacity .2s; }
+  button {
+    font: 600 13px "Segoe UI", system-ui, sans-serif; border-radius: 7px; padding: 7px 12px; cursor: pointer;
+    border: 1px solid #6e3320; background: #fffaf5; color: #3a2218;
+  }
+  button.toss { background: #e2552b; border-color: #b9321c; color: #fff; }
+  button:focus-visible { outline: 2px solid #ffc444; outline-offset: 2px; }
+  .hint { font: 12px "Segoe UI", system-ui, sans-serif; color: #fffaf5; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); transition: opacity .2s; }
+
+  /* the toss: crumple into a ball, then drop out of the bottom of the window into the fire */
+  .note.crumple { transform: scale(.14) rotate(540deg); border-radius: 45%; }
+  .note.crumple textarea { opacity: 0; }
+  .note.drop { transition: transform .42s cubic-bezier(.55, 0, 1, .45); transform: translateY(var(--drop)) scale(.14) rotate(760deg); border-radius: 45%; }
+  .tossing .actions, .tossing .hint { opacity: 0; pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) { .note, .note.drop { transition-duration: .01s; } }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="note" id="note">
+      <textarea id="text" maxlength="600" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+        placeholder="Write down whatever's weighing on you…" aria-label="Note for the fire"></textarea>
+    </div>
+    <div class="actions">
+      <button type="button" class="toss" id="toss">Toss it in 🔥</button>
+      <button type="button" id="cancel">Never mind</button>
+    </div>
+    <div class="hint">Nothing you write here is saved.</div>
+  </div>
+<script>
+  'use strict';
+  const api = window.noteApi || { toss() {}, cancel() {} };
+  const note = document.getElementById('note');
+  const text = document.getElementById('text');
+  let tossing = false;
+
+  function toss() {
+    if (tossing) return;
+    tossing = true;
+    text.value = '';      // gone from memory the moment it's tossed
+    text.blur();
+    document.getElementById('stage').classList.add('tossing');
+    note.classList.add('crumple');
+    setTimeout(() => {
+      const r = note.getBoundingClientRect();
+      note.style.setProperty('--drop', `${window.innerHeight - r.top + 20}px`);
+      note.classList.add('drop');
+    }, 560);
+    setTimeout(() => api.toss(), 560 + 400);
+  }
+  function cancel() {
+    if (tossing) return;
+    text.value = '';
+    api.cancel();
+  }
+
+  document.getElementById('toss').addEventListener('click', toss);
+  document.getElementById('cancel').addEventListener('click', cancel);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); toss(); }
+  });
+  window.addEventListener('beforeunload', () => { text.value = ''; });
+  text.focus();
+</script>
+</body>
+</html>

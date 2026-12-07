@@ -1,0 +1,11 @@
+# dependencies (npm install brings them back)
+node_modules/
+
+# logs and local junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# local Claude Code settings
+.claude/settings.local.json

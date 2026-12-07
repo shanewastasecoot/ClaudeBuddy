@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Claude Buddy</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  #buddy { position: absolute; left: 25px; bottom: 0; width: 110px; height: 70px; image-rendering: pixelated; }
+  /* 3D Wick renders here, under #buddy (which still draws his props and embers on top and takes the clicks) */
+  #buddy3d { position: absolute; left: 25px; bottom: 0; width: 110px; height: 100px; pointer-events: none; visibility: hidden; }
+  body.wick3d #buddy3d { visibility: visible; }
+  /* whole-window effects layer (3D Wick's sparkler rays), on top and click-through */
+  #fx { position: absolute; left: 0; top: 0; width: 160px; height: 150px; pointer-events: none; }
+  #bubble {
+    position: absolute; bottom: 64px; left: 82px; max-width: 146px; box-sizing: border-box; text-align: center;
+    transform: translateX(-50%) translateY(6px) scale(.7); transform-origin: 50% 100%;
+    opacity: 0; transition: opacity .18s, transform .18s;
+    background: #fffaf5; color: #3a2218; border: 2px solid #6e3320; border-radius: 9px;
+    padding: 2px 8px 3px; font: 600 13px/1.25 "Segoe UI", "Segoe UI Emoji", system-ui, sans-serif; white-space: normal; width: max-content;
+    pointer-events: none;
+  }
+  #bubble::after {
+    content: ""; position: absolute; left: 50%; bottom: -6px; width: 8px; height: 8px;
+    background: #fffaf5; border-right: 2px solid #6e3320; border-bottom: 2px solid #6e3320;
+    transform: translateX(-50%) rotate(45deg);
+  }
+  #bubble.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+  #bubble.heart { color: #e5484d; font-size: 15px; }
+  #bubble.zz { color: #6b5a8e; font-style: italic; }
+  body.pomo-on #bubble { bottom: 70px; }
+  body.spark-on #bubble { bottom: 72px; } /* clear the Claude spark over his head */
+  /* Wick's flame reaches the top of the sprite: lift the bubble and the pomodoro bar clear of it */
+  body.wick #bubble { bottom: 74px; }
+  body.wick #pomo { bottom: 73px; }
+  body.wick.pomo-on #bubble { bottom: 82px; }
+  body.wick3d #bubble { bottom: 80px; }
+  body.wick3d #pomo { bottom: 76px; }
+  body.wick3d.pomo-on #bubble { bottom: 86px; }
+  /* Xeno crawls walls and ceilings, so he gets the whole window as his canvas; the bubble follows his surface */
+  body.xeno #buddy { left: 0; top: 0; bottom: auto; width: 160px; height: 150px; }
+  body.xeno #bubble { bottom: 92px; }
+  body.xeno.xs-ceil #bubble { bottom: auto; top: 94px; }
+  body.xeno.xs-left #bubble { left: 112px; bottom: 98px; max-width: 92px; }
+  body.xeno.xs-right #bubble { left: 48px; bottom: 98px; max-width: 92px; }
+  body.xeno #pomo { bottom: 92px; }
+  body.xeno.xs-ceil #pomo, body.xeno.xs-left #pomo, body.xeno.xs-right #pomo { display: none; }
+  /* pomodoro progress bar over his head */
+  #pomo {
+    position: absolute; left: 82px; bottom: 58px; width: 44px; height: 5px; transform: translateX(-50%);
+    background: rgba(30, 20, 16, .55); border: 1px solid rgba(255, 250, 245, .7); border-radius: 3px;
+    overflow: hidden; opacity: 0; transition: opacity .3s; pointer-events: none;
+  }
+  #pomo.on { opacity: 1; }
+  #pomo > i { display: block; height: 100%; width: 0; background: #f6b26b; }
+  #pomo.break > i { background: #7cc58a; }
+  #pomo.paused > i { background: #a8a29a; }
+</style>
+</head>
+<body>
+  <div id="bubble"></div>
+  <div id="pomo"><i></i></div>
+  <canvas id="buddy3d"></canvas>
+  <canvas id="buddy" width="110" height="70"></canvas>
+  <canvas id="fx"></canvas>
+  <script src="wick3d.js"></script>
+  <script src="xeno.js"></script>
+  <script src="xenolife.js"></script>
+  <script src="buddy.js"></script>
+</body>
+</html>

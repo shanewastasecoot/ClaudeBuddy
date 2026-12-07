@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Xeno, unpixelated</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #020305; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  .cap { position: fixed; left: 16px; bottom: 12px; color: #3f4b57; font: 12px system-ui, sans-serif; letter-spacing: .08em; user-select: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="cap">CLICK TO PROVOKE IT</div>
+<script>
+/*
+ * A painted (not pixel) alien of our own design: everything is drawn in code each frame — glossy chitin as tapered
+ * capsules with a hard specular streak, exposed ribs, quills down the spine, a skull crowned with swept-back blade
+ * plates, four hooked mandibles that split open round a ring of needle teeth and a glowing throat, a row of teal
+ * pit-eyes, a barbed hook on the tail — crouched on a wet floor in a dark corridor under a flickering cold light.
+ * Scene space is 1200 × 700.
+ */
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let S = 1, OX = 0, OY = 0;
+function resize() {
+  const d = devicePixelRatio || 1;
+  cv.width = innerWidth * d; cv.height = innerHeight * d;
+  // frame the creature (scene x 170..1200, y 190..640), not the whole room
+  S = Math.min(innerWidth / 1030, innerHeight / 450) * d;
+  OX = (cv.width - 1030 * S) / 2 - 170 * S; OY = (cv.height - 450 * S) / 2 - 190 * S;
+}
+addEventListener('resize', resize); resize();
+
+// ---------------------------------------------------------------- little vector kit
+const V = (x, y) => ({ x, y });
+const add = (a, b) => V(a.x + b.x, a.y + b.y), sub = (a, b) => V(a.x - b.x, a.y - b.y), mul = (a, k) => V(a.x * k, a.y * k);
+const len = (a) => Math.hypot(a.x, a.y), nrm = (a) => { const l = len(a) || 1; return V(a.x / l, a.y / l); };
+const lerp = (a, b, u) => V(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const smooth = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+const LIGHT = nrm(V(-0.45, -1)); // cold light from up and to the left
+function rotAbout(p, c, a) { const dx = p.x - c.x, dy = p.y - c.y, s = Math.sin(a), k = Math.cos(a); return V(c.x + dx * k - dy * s, c.y + dx * s + dy * k); }
+function bez(p0, p1, p2, p3, u) { const v = 1 - u; return V(v * v * v * p0.x + 3 * v * v * u * p1.x + 3 * v * u * u * p2.x + u * u * u * p3.x, v * v * v * p0.y + 3 * v * v * u * p1.y + 3 * v * u * u * p2.y + u * u * u * p3.y); }
+function catmull(pts, u) { // a smooth curve through pts, u in 0..1
+  const n = pts.length - 1, f = clamp(u, 0, 0.99999) * n, i = Math.floor(f), t = f - i;
+  const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(n, i + 2)];
+  const t2 = t * t, t3 = t2 * t;
+  const c = (a, b, cc, d) => 0.5 * (2 * b + (-a + cc) * t + (2 * a - 5 * b + 4 * cc - d) * t2 + (-a + 3 * b - 3 * cc + d) * t3);
+  return V(c(p0.x, p1.x, p2.x, p3.x), c(p0.y, p1.y, p2.y, p3.y));
+}
+
+// ---------------------------------------------------------------- the skin: blue-black, wet, hard highlights
+let light = 1;
+function col(v, a = 1) { // 0 = black, 1 = the hottest highlight
+  v = clamp(v, 0, 1);
+  const lo = [3, 4, 7], mid = [38, 50, 64], hi = [214, 228, 240];
+  const c = v < 0.5 ? lo.map((x, i) => x + (mid[i] - x) * (v / 0.5)) : mid.map((x, i) => x + (hi[i] - x) * ((v - 0.5) / 0.5));
+  return `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+}
+function litSide(d) { let n = V(-d.y, d.x); if (n.x * LIGHT.x + n.y * LIGHT.y < 0) n = mul(n, -1); return n; }
+/** A glossy cylinder's shading across a part running a → b: rim, a hard streak of light, then deep black, a faint floor bounce. */
+function gloss(a, b, r, tone = 1) {
+  const m = lerp(a, b, 0.5), n = litSide(sub(b, a)), p1 = add(m, mul(n, r)), p2 = sub(m, mul(n, r)), k = light * tone;
+  const g = ctx.createLinearGradient(p1.x, p1.y, p2.x, p2.y);
+  g.addColorStop(0, col(0.22 * k)); g.addColorStop(0.06, col(0.62 * k)); g.addColorStop(0.13, col(0.97 * k));
+  g.addColorStop(0.2, col(0.42 * k)); g.addColorStop(0.42, col(0.22 * k)); g.addColorStop(0.72, col(0.1 * k));
+  g.addColorStop(0.9, col(0.28 * tone)); g.addColorStop(1, col(0.06)); // ... and a cold rim along the underside
+  return g;
+}
+function capsulePath(a, b, r0, r1) {
+  const d = nrm(sub(b, a)), n = V(-d.y, d.x), ang = Math.atan2(n.y, n.x);
+  ctx.beginPath();
+  ctx.moveTo(a.x + n.x * r0, a.y + n.y * r0);
+  ctx.lineTo(b.x + n.x * r1, b.y + n.y * r1);
+  ctx.arc(b.x, b.y, r1, ang, ang - Math.PI, true);
+  ctx.lineTo(a.x - n.x * r0, a.y - n.y * r0);
+  ctx.arc(a.x, a.y, r0, ang + Math.PI, ang, true);
+  ctx.closePath();
+}
+let deep = false; // drawing the near side: parts cast a soft shadow on what's behind them
+function limb(a, b, r0, r1, tone = 1, ridges = 0) {
+  capsulePath(a, b, r0, r1);
+  if (deep && tone > 0.8) { ctx.shadowColor = 'rgba(0,0,0,.85)'; ctx.shadowBlur = 10 * S; }
+  ctx.fillStyle = gloss(a, b, Math.max(r0, r1), tone);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  if (ridges) { // segment rings: a dark groove with a thin catch-light beside it
+    const d = nrm(sub(b, a)), n = V(-d.y, d.x);
+    for (let i = 1; i < ridges; i++) {
+      const u = i / ridges, p = lerp(a, b, u), r = (r0 + (r1 - r0) * u) * 0.92;
+      ctx.beginPath(); ctx.moveTo(p.x + n.x * r, p.y + n.y * r); ctx.quadraticCurveTo(p.x + d.x * r * 0.35, p.y + d.y * r * 0.35, p.x - n.x * r, p.y - n.y * r);
+      ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p.x + n.x * r + d.x * 1.6, p.y + n.y * r + d.y * 1.6); ctx.quadraticCurveTo(p.x + d.x * (r * 0.35 + 1.6), p.y + d.y * (r * 0.35 + 1.6), p.x - n.x * r + d.x * 1.6, p.y - n.y * r + d.y * 1.6);
+      ctx.strokeStyle = col(0.45 * tone * light, 0.35); ctx.lineWidth = 0.8; ctx.stroke();
+    }
+  }
+}
+function claw(p, dir, l, tone = 1) {
+  const d = nrm(dir), n = V(-d.y, d.x), tip = add(p, add(mul(d, l), mul(n, l * 0.35)));
+  ctx.beginPath(); ctx.moveTo(p.x + n.x * 2.2, p.y + n.y * 2.2); ctx.quadraticCurveTo(p.x + d.x * l * 0.7 + n.x * 2, p.y + d.y * l * 0.7 + n.y * 2, tip.x, tip.y);
+  ctx.quadraticCurveTo(p.x + d.x * l * 0.6 - n.x * 0.5, p.y + d.y * l * 0.6 - n.y * 0.5, p.x - n.x * 2.2, p.y - n.y * 2.2); ctx.closePath();
+  ctx.fillStyle = col(0.22 * tone * light); ctx.fill();
+}
+
+// ---------------------------------------------------------------- the creature
+const FLOOR = 600;
+let hissAt = -99, t0 = performance.now();
+const drool = [{ x: 246, l: 14, max: 52, v: 5 }, { x: 266, l: 30, max: 70, v: 4 }, { x: 288, l: 8, max: 40, v: 6 }];
+const drops = [], splashes = [];
+
+/** Where everything is this frame (breathing, the tail's sway, rearing back to hiss). */
+function pose(t) {
+  const br = Math.sin(t * 1.25), hs = (t - hissAt) / 2.6;
+  const hiss = hs < 0 || hs > 1 ? 0 : smooth(hs / 0.18) * (1 - smooth((hs - 0.78) / 0.22));
+  const inner = hs < 0.36 || hs > 0.78 ? 0 : smooth((hs - 0.36) / 0.07) * (1 - smooth((hs - 0.62) / 0.1));
+  const lift = V(hiss * 16, -hiss * 14 + br * 2.4); // head and shoulders rear back
+  return { br, hiss, inner, lift, jaw: hiss * 0.55 + Math.max(0, Math.sin(t * 0.37)) * 0.06 };
+}
+
+function drawCreature(t, P, reflect) {
+  deep = !reflect;
+  const sh = add(V(505, 345), mul(P.lift, 0.55)), hip = V(760, 404 + P.br * 1);
+  const head = P.lift; // offset for the whole head
+
+  // far side (in shadow): hind leg, arm
+  farLeg(); farArm();
+  tail(t);
+  quills(sh, hip, P);
+  torso(sh, hip, P);
+  neck(sh, head);
+  nearLeg(hip);
+  nearArm(sh);
+  headDraw(t, head, P, reflect);
+
+  function farLeg() {
+    const hp = add(hip, V(-22, -6)), kn = V(668, 497), an = V(748, 545), ft = V(716, FLOOR - 7);
+    limb(hp, kn, 19, 11, 0.42, 4); limb(kn, an, 10, 6.5, 0.42, 3); limb(an, ft, 6.5, 5, 0.42);
+    [V(-34, 6), V(-22, 7), V(-9, 7)].forEach((o) => { const e = add(ft, o); limb(ft, e, 4, 2.4, 0.42); claw(e, V(-1, 0.25), 7, 0.4); });
+  }
+  function farArm() {
+    const s = add(sh, V(-18, 18)), el = V(560, 468), wr = V(470, 552), hd = V(452, 580);
+    limb(s, el, 11, 8, 0.42, 3); limb(el, wr, 8, 5.5, 0.42, 4); limb(wr, hd, 5.5, 5, 0.42);
+    [V(-36, 18), V(-22, 20), V(-6, 20)].forEach((o) => { const k = add(hd, mul(o, 0.55)), e = add(hd, o); limb(hd, k, 3.4, 2.8, 0.42); limb(k, e, 2.8, 1.8, 0.42); claw(e, V(-1, 0.3), 8, 0.4); });
+  }
+  function nearLeg(hp) {
+    const kn = V(690, 505), an = V(776, 548), ft = V(742, FLOOR - 7);
+    limb(hp, kn, 24, 12, 1, 5);
+    limb(kn, an, 11, 7, 1, 4);
+    limb(an, add(an, V(22, -14)), 4.5, 1.5, 0.9); // heel spur
+    limb(an, ft, 7, 5.5, 1);
+    [V(-38, 6), V(-24, 7), V(-10, 7)].forEach((o) => { const e = add(ft, o); limb(ft, e, 4.4, 2.6, 1, 2); claw(e, V(-1, 0.25), 8); });
+  }
+  function nearArm(s0) {
+    const s = add(s0, V(2, 26)), el = V(530 + P.lift.x * 0.3, 470), wr = V(442, 548), hd = V(420, 576);
+    limb(s, el, 14, 9.5, 1, 4); limb(el, wr, 9, 6, 1, 5); limb(wr, hd, 6, 5.5, 1);
+    limb(el, add(el, V(16, 10)), 4, 1.2, 0.9); // elbow spike
+    [V(-42, 20), V(-27, 23), V(-11, 23), V(6, 18)].forEach((o, i) => {
+      const k = add(hd, add(mul(o, 0.5), V(0, -6))), e = add(hd, o);
+      limb(hd, k, 3.6, 3, 1); limb(k, e, 3, 2, 1); claw(e, V(-1, 0.35), i === 3 ? 6 : 9);
+    });
+  }
+}
+
+function tail(t) {
+  const sway = (i) => Math.sin(t * 0.9 - i * 0.7) * i * 5;
+  const pts = [V(782, 396), V(880, 378), V(975, 322), V(1055, 352), V(1072, 452), V(1012, 528), V(1078, 583), V(1150, 560)]
+    .map((p, i) => add(p, V(sway(i) * 0.4, sway(i))));
+  const N = 70, P = [];
+  for (let i = 0; i <= N; i++) P.push(catmull(pts, i / N));
+  // the barbed hook, and two barbs behind it
+  const e = P[N], d = nrm(sub(e, P[N - 2])), n = litSide(d);
+  hook(e, add(e, add(mul(d, 30), mul(n, -14))), 12, 5.5, 1);
+  hook(add(e, mul(d, -6)), add(e, add(mul(d, -16), mul(n, 12))), -4, 2.6, 0.9);
+  hook(add(e, mul(d, -6)), add(e, add(mul(d, -16), mul(n, -11))), 4, 2.6, 0.7);
+  for (let i = N - 1; i >= 0; i--) { // tip first, so each vertebra overlaps the next
+    const u = i / N, r = 15 * Math.pow(1 - u, 0.9) + 2.4;
+    limb(P[i], P[i + 1], r, r * 0.86, 0.95);
+    if (i % 2 === 0) { // a ridge between vertebrae, and a small spine on top
+      const dd = nrm(sub(P[i + 1], P[i])), nn = litSide(dd);
+      ctx.beginPath(); ctx.moveTo(P[i].x + nn.x * r, P[i].y + nn.y * r); ctx.lineTo(P[i].x - nn.x * r, P[i].y - nn.y * r);
+      ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 1.4; ctx.stroke();
+      if (u < 0.7) limb(add(P[i], mul(nn, r * 0.8)), add(P[i], add(mul(nn, r + 5 + (1 - u) * 4), mul(dd, 6))), 2.4, 0.6, 0.9);
+    }
+  }
+}
+
+function torso(sh, hip, P) {
+  const b = P.br * 2.2;
+  const c1 = V(705, 322), c2 = V(585, 305);
+  const belly = [V(745, 434), V(668, 446 + b), V(575, 432 + b), sh.y > 0 ? V(sh.x - 2, sh.y + 52) : sh];
+  // the back and belly as one hard-shelled mass
+  ctx.beginPath();
+  ctx.moveTo(hip.x + 14, hip.y + 4);
+  ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, sh.x, sh.y);
+  ctx.bezierCurveTo(sh.x - 20, sh.y + 20, belly[3].x - 6, belly[3].y - 10, belly[3].x, belly[3].y);
+  ctx.bezierCurveTo(belly[2].x, belly[2].y + 8, belly[1].x, belly[1].y + 4, belly[0].x, belly[0].y);
+  ctx.closePath();
+  const g = ctx.createLinearGradient(640, 300, 640, 450);
+  g.addColorStop(0, col(0.55 * light)); g.addColorStop(0.08, col(0.25 * light)); g.addColorStop(0.35, col(0.1 * light)); g.addColorStop(1, col(0.02));
+  ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = deep ? 14 * S : 0;
+  ctx.fillStyle = g; ctx.fill(); ctx.shadowBlur = 0;
+  // exposed ribs, arching down from the spine
+  for (let i = 0; i < 9; i++) {
+    const u = 0.14 + i * 0.085, s = bez(V(hip.x + 14, hip.y + 4), c1, c2, sh, u);
+    const e = V(lerp(belly[0], belly[3], u).x - 8, lerp(belly[0], belly[3], u).y + (i > 1 && i < 7 ? b : 0) - 4);
+    const c = V((s.x + e.x) / 2 - 16, (s.y + e.y) / 2 + 2);
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(s.x, s.y + 4); ctx.quadraticCurveTo(c.x, c.y, e.x, e.y);
+    ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineWidth = 10; ctx.stroke();
+    ctx.strokeStyle = col(0.2 * light); ctx.lineWidth = 6.5; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(s.x - 1.5, s.y + 2.5); ctx.quadraticCurveTo(c.x - 2.5, c.y - 1, e.x - 1.5, e.y - 1);
+    ctx.strokeStyle = col(0.75 * light, 0.7); ctx.lineWidth = 1.3; ctx.stroke();
+  }
+  // knobbed spine
+  for (let i = 0; i < 14; i++) {
+    const u = 0.04 + i * 0.068, p = bez(V(hip.x + 14, hip.y + 4), c1, c2, sh, u), q = bez(V(hip.x + 14, hip.y + 4), c1, c2, sh, u + 0.03);
+    limb(p, q, 5.5, 4.5, 1);
+  }
+  // pelvis
+  limb(V(hip.x - 10, hip.y - 4), V(hip.x + 22, hip.y + 8), 17, 13, 1, 3);
+}
+
+/** A curved, tapering spike from root to tip, bowed sideways by bend (mandibles, quills, hooks, barbs). */
+function hook(root, tip, bend, w, tone = 1, serrate = 0) {
+  const d = nrm(sub(tip, root)), n = V(-d.y, d.x), c = add(lerp(root, tip, 0.5), mul(n, bend));
+  const L = [], R = [], M = 14;
+  for (let i = 0; i <= M; i++) {
+    const u = i / M, v = 1 - u, p = V(v * v * root.x + 2 * v * u * c.x + u * u * tip.x, v * v * root.y + 2 * v * u * c.y + u * u * tip.y);
+    const tg = nrm(V(2 * v * (c.x - root.x) + 2 * u * (tip.x - c.x), 2 * v * (c.y - root.y) + 2 * u * (tip.y - c.y))), nn = V(-tg.y, tg.x);
+    const r = w * Math.pow(1 - u, 0.75) + 0.4;
+    L.push(add(p, mul(nn, r))); R.push(sub(p, mul(nn, r)));
+    if (serrate && i > 1 && i < M - 1 && i % 2 === 0) { // little teeth along the inner edge
+      if (serrate > 0) R.push(sub(p, mul(nn, r + serrate * (1 - u)))); else L.push(add(p, mul(nn, r - serrate * (1 - u))));
+    }
+  }
+  ctx.beginPath(); ctx.moveTo(L[0].x, L[0].y);
+  L.forEach((p) => ctx.lineTo(p.x, p.y)); for (let i = R.length - 1; i >= 0; i--) ctx.lineTo(R[i].x, R[i].y);
+  ctx.closePath();
+  if (deep && tone > 0.8) { ctx.shadowColor = 'rgba(0,0,0,.8)'; ctx.shadowBlur = 8 * S; }
+  ctx.fillStyle = gloss(root, tip, w, tone); ctx.fill(); ctx.shadowBlur = 0;
+}
+
+/** Quills down the spine, raked back; they bristle up when it hisses. */
+function quills(sh, hip, P) {
+  const h0 = V(hip.x + 14, hip.y + 4), c1 = V(705, 322), c2 = V(585, 305);
+  for (let i = 8; i >= 0; i--) {
+    const u = 0.93 - i * 0.085, p = bez(h0, c1, c2, sh, u), L = 66 - i * 5.5;
+    const th = 0.85 + P.hiss * 0.5 + Math.sin(i * 1.7) * 0.06; // up from pointing straight back
+    const dir = V(Math.cos(th), -Math.sin(th));
+    hook(p, add(p, mul(dir, L)), L * 0.16, 4.6, 0.95);
+  }
+}
+
+function neck(sh, off) {
+  const a = add(V(398, 400), off), b = add(sh, V(-6, 8));
+  [-7, 0, 7].forEach((o, i) => { const n = litSide(sub(b, a)); limb(add(a, mul(n, o)), add(b, mul(n, o)), 5, 6, i === 0 ? 1 : 0.7); });
+  const d = nrm(sub(b, a)), n = V(-d.y, d.x);
+  for (let i = 0; i < 6; i++) { const p = lerp(a, b, 0.12 + i * 0.15); limb(add(p, mul(n, 12)), sub(p, mul(n, 12)), 3.8, 3.8, 1); }
+}
+
+function headDraw(t, off, P, reflect) {
+  const O = (x, y) => add(V(x, y), off), open = P.jaw, flare = P.hiss;
+  const UR = O(304, 402), LR = O(304, 424); // where the near mandibles hinge
+  const U = (x, y) => rotAbout(O(x, y), UR, open * 0.75), J = (x, y) => rotAbout(O(x, y), LR, -open * 0.65);
+  const FU = (x, y) => rotAbout(O(x, y), O(306, 404), open * 0.55), FJ = (x, y) => rotAbout(O(x, y), O(306, 422), -open * 0.5);
+  ctx.save();
+  // the far pair of mandibles, in shadow
+  hook(FU(306, 404), FU(236, 404), 7, 7, 0.45, 2);
+  hook(FJ(306, 422), FJ(240, 424), -7, 6.5, 0.45, -2);
+  // the throat: a ring of needle teeth round a glowing hole, seen as the mandibles part
+  if (open > 0.04) {
+    const c = O(288, 414), rx = 13, ry = 3 + open * 20;
+    const tg = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, rx + ry);
+    tg.addColorStop(0, `rgba(90,255,215,${0.75 * Math.min(1, open * 2)})`); tg.addColorStop(0.35, 'rgba(25,110,95,.55)'); tg.addColorStop(1, '#14040a');
+    ctx.beginPath(); ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2); ctx.fillStyle = tg; ctx.fill();
+    for (let k = 0; k < 18; k++) {
+      const a = (k / 18) * Math.PI * 2, e = V(c.x + Math.cos(a) * rx, c.y + Math.sin(a) * ry), m = lerp(e, c, 0.55);
+      const s = V(-Math.sin(a) * 1.3, Math.cos(a) * 1.3);
+      ctx.beginPath(); ctx.moveTo(e.x + s.x, e.y + s.y); ctx.lineTo(m.x, m.y); ctx.lineTo(e.x - s.x, e.y - s.y); ctx.closePath();
+      ctx.fillStyle = '#cfcdbf'; ctx.fill();
+    }
+    [255, 275, 292].forEach((x, i) => { // slime strung between the mandibles
+      const u = U(x, 405), l = J(x, 421);
+      ctx.beginPath(); ctx.moveTo(u.x, u.y); ctx.quadraticCurveTo((u.x + l.x) / 2 + 3, (u.y + l.y) / 2 + 5 * open, l.x, l.y);
+      ctx.strokeStyle = `rgba(170,205,215,${0.35 + 0.2 * Math.sin(t * 3 + i)})`; ctx.lineWidth = 1; ctx.stroke();
+    });
+  }
+  // the crest: blade plates swept back off the skull, flaring up when it hisses
+  for (let i = 0; i < 5; i++) { // a crown of separate blades, fanning up and back
+    const base = O(338 + i * 21, 362 - (i === 4 ? -6 : 0)), th = 1.62 - i * 0.24 - flare * 0.12 * (i - 2), L = 46 + i * 9 - (i === 4 ? 14 : 0);
+    hook(base, add(base, V(Math.cos(th) * L, -Math.sin(th) * L)), 6 + i, 6.5 - i * 0.4, 0.95);
+  }
+  // the skull
+  ctx.beginPath();
+  let q = O(296, 400); ctx.moveTo(q.x, q.y);
+  const cb = (a, b, c) => { const A = O(...a), B = O(...b), C = O(...c); ctx.bezierCurveTo(A.x, A.y, B.x, B.y, C.x, C.y); };
+  cb([318, 376], [362, 356], [420, 350]);
+  cb([450, 347], [462, 372], [446, 393]);
+  cb([430, 412], [392, 427], [340, 429]);
+  cb([312, 430], [296, 425], [294, 414]);
+  ctx.closePath();
+  const hg = ctx.createLinearGradient(O(360, 350).x, O(360, 350).y, O(370, 430).x, O(370, 430).y);
+  hg.addColorStop(0, col(0.5 * light)); hg.addColorStop(0.15, col(0.24 * light)); hg.addColorStop(0.5, col(0.09 * light)); hg.addColorStop(1, col(0.02));
+  ctx.shadowColor = 'rgba(0,0,0,.9)'; ctx.shadowBlur = reflect ? 0 : 14 * S;
+  ctx.fillStyle = hg; ctx.fill(); ctx.shadowBlur = 0;
+  ctx.save(); ctx.clip();
+  for (let i = 0; i < 4; i++) { // plates and seams across the skull
+    const a = O(330 + i * 30, 362 - i * 3), b = O(318 + i * 30, 428);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(a.x - 10, (a.y + b.y) / 2, b.x, b.y);
+    ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 2.2; ctx.stroke();
+    ctx.strokeStyle = col(0.35 * light, 0.3); ctx.lineWidth = 0.8; ctx.stroke();
+  }
+  const sg = ctx.createRadialGradient(O(380, 368).x, O(380, 368).y, 2, O(380, 368).x, O(380, 368).y, 60);
+  sg.addColorStop(0, `rgba(170,195,215,${0.2 * light})`); sg.addColorStop(1, 'rgba(170,195,215,0)');
+  ctx.fillStyle = sg; ctx.fillRect(O(280, 320).x, O(280, 320).y, 200, 130);
+  ctx.restore();
+  ctx.filter = reflect ? 'none' : 'blur(1px)';
+  ctx.beginPath(); q = O(304, 392); ctx.moveTo(q.x, q.y); cb([330, 370], [380, 356], [430, 354]);
+  ctx.strokeStyle = `rgba(225,238,248,${0.7 * light})`; ctx.lineWidth = 2.4; ctx.stroke();
+  ctx.filter = 'none';
+  // pit-eyes: a row of three, glowing faintly
+  [[328, 392], [343, 388], [358, 391]].forEach(([x, y], i) => {
+    const e = O(x, y), glow = 0.55 + 0.35 * Math.sin(t * 2.1 + i) + flare * 0.4;
+    ctx.beginPath(); ctx.ellipse(e.x, e.y, 3.6, 2.6, -0.2, 0, Math.PI * 2); ctx.fillStyle = '#010203'; ctx.fill();
+    if (!reflect) { ctx.shadowColor = `rgba(80,255,210,${clamp(glow, 0, 1)})`; ctx.shadowBlur = 10 * S; }
+    ctx.beginPath(); ctx.ellipse(e.x, e.y, 1.7, 1.2, -0.2, 0, Math.PI * 2); ctx.fillStyle = `rgba(120,255,220,${clamp(glow, 0.2, 1)})`; ctx.fill();
+    ctx.shadowBlur = 0;
+  });
+  // the near pair of mandibles: hooked, serrated on the inside
+  hook(J(306, 424), J(232, 420), -9, 8.5, 1, -2.6);
+  hook(U(306, 402), U(228, 408), 9, 9, 1, 2.6);
+  limb(O(320, 398), O(304, 428), 9, 7, 1, 2); // the cheek plate over their hinges
+  ctx.restore();
+  if (!reflect) dripping(t, O, J, P);
+}
+
+let lastT = 0;
+function dripping(t, H, J, P) {
+  const dt = Math.min(0.05, t - lastT); lastT = t;
+  for (const s of drool) {
+    s.l += s.v * dt * (1 + P.hiss * 3);
+    const a = J(s.x, 424), end = add(a, V(-2 + Math.sin(t * 1.3 + s.x) * 2, s.l + 8));
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(a.x + Math.sin(t * 2 + s.x) * 3, (a.y + end.y) / 2, end.x, end.y);
+    ctx.strokeStyle = 'rgba(165,200,212,.45)'; ctx.lineWidth = 1.1; ctx.stroke();
+    ctx.beginPath(); ctx.arc(end.x, end.y, 2.2, 0, Math.PI * 2); ctx.fillStyle = 'rgba(190,220,230,.6)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(end.x - 0.6, end.y - 0.8, 0.7, 0, Math.PI * 2); ctx.fillStyle = `rgba(255,255,255,${0.8 * light})`; ctx.fill();
+    if (s.l > s.max) { drops.push({ x: end.x, y: end.y, vy: 30 }); s.l = 4 + Math.random() * 8; s.max = 38 + Math.random() * 45; }
+  }
+  for (let i = drops.length - 1; i >= 0; i--) {
+    const d = drops[i]; d.vy += 900 * dt; d.y += d.vy * dt;
+    ctx.beginPath(); ctx.ellipse(d.x, d.y, 1.6, 3.2, 0, 0, Math.PI * 2); ctx.fillStyle = 'rgba(190,220,230,.6)'; ctx.fill();
+    if (d.y >= FLOOR) { splashes.push({ x: d.x, t }); drops.splice(i, 1); }
+  }
+}
+
+// ---------------------------------------------------------------- the room
+const fog = Array.from({ length: 6 }, (_, i) => ({ x: Math.random() * 1200, y: 250 + Math.random() * 350, r: 160 + Math.random() * 200, v: 4 + Math.random() * 8 }));
+function room(t) {
+  const bg = ctx.createLinearGradient(0, 0, 0, 700);
+  bg.addColorStop(0, '#05080c'); bg.addColorStop(0.6, '#070b10'); bg.addColorStop(1, '#020305');
+  ctx.fillStyle = bg; ctx.fillRect(-400, -200, 2000, 1100);
+  // far wall: ribbed pipes and conduit in the gloom
+  for (let i = 0; i < 16; i++) {
+    const x = 20 + i * 76 + (i % 3) * 9, w = 10 + (i % 4) * 6;
+    limb(V(x, -20), V(x, FLOOR - 10), w, w, 0.16, 18);
+  }
+  limb(V(-40, 150), V(1240, 132), 9, 9, 0.18, 40);
+  limb(V(-40, 182), V(1240, 170), 5, 5, 0.14, 30);
+  // the cold light
+  const lg = ctx.createRadialGradient(240, 40, 10, 240, 40, 700);
+  lg.addColorStop(0, `rgba(110,150,185,${0.26 * light})`); lg.addColorStop(0.5, `rgba(60,90,120,${0.08 * light})`); lg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = lg; ctx.fillRect(-400, -200, 2000, 1100);
+  // haze lit up behind it, so its black shape stands out against the murk
+  const bk = ctx.createRadialGradient(640, 420, 20, 640, 420, 520);
+  bk.addColorStop(0, `rgba(70,96,118,${0.42 * light})`); bk.addColorStop(0.5, `rgba(40,58,74,${0.22 * light})`); bk.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = bk; ctx.fillRect(-400, -200, 2000, 1100);
+  // the floor: wet grating
+  const fg = ctx.createLinearGradient(0, FLOOR, 0, 700);
+  fg.addColorStop(0, '#0b1117'); fg.addColorStop(1, '#030406');
+  ctx.fillStyle = fg; ctx.fillRect(-400, FLOOR, 2000, 400);
+  for (let i = 0; i < 14; i++) {
+    const y = FLOOR + 3 + i * i * 0.9;
+    ctx.beginPath(); ctx.moveTo(-400, y); ctx.lineTo(1600, y); ctx.strokeStyle = `rgba(90,120,145,${0.07 - i * 0.004})`; ctx.lineWidth = 1; ctx.stroke();
+  }
+}
+function wetFloor() { // the reflection fades out into the floor
+  const g = ctx.createLinearGradient(0, FLOOR, 0, 700);
+  g.addColorStop(0, 'rgba(6,9,13,.35)'); g.addColorStop(0.5, 'rgba(4,6,9,.8)'); g.addColorStop(1, 'rgba(2,3,5,1)');
+  ctx.fillStyle = g; ctx.fillRect(-400, FLOOR, 2000, 400);
+  ctx.fillStyle = `rgba(150,185,205,${0.05 * light})`; ctx.fillRect(-400, FLOOR, 2000, 1.2);
+}
+function haze(t) {
+  for (const f of fog) {
+    const x = ((f.x + t * f.v) % 1600) - 200;
+    const g = ctx.createRadialGradient(x, f.y, 0, x, f.y, f.r);
+    g.addColorStop(0, `rgba(80,105,125,${0.05 * light})`); g.addColorStop(1, 'rgba(80,105,125,0)');
+    ctx.fillStyle = g; ctx.fillRect(x - f.r, f.y - f.r, f.r * 2, f.r * 2);
+  }
+  for (let i = splashes.length - 1; i >= 0; i--) {
+    const s = splashes[i], a = t - s.t; if (a > 1.2) { splashes.splice(i, 1); continue; }
+    ctx.beginPath(); ctx.ellipse(s.x, FLOOR + 3, 3 + a * 16, 1 + a * 3, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(160,195,210,${0.4 * (1 - a / 1.2)})`; ctx.lineWidth = 0.8; ctx.stroke();
+  }
+}
+
+// film grain and a vignette, in screen space
+const grain = Array.from({ length: 4 }, () => {
+  const c = document.createElement('canvas'); c.width = c.height = 220; const g = c.getContext('2d'), im = g.createImageData(220, 220);
+  for (let i = 0; i < im.data.length; i += 4) { const v = Math.random() * 255; im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 16; }
+  g.putImageData(im, 0, 0); return c;
+});
+
+// ---------------------------------------------------------------- the loop
+let flickerUntil = 0;
+function frame(now) {
+  const t = (now - t0) / 1000;
+  if (t > flickerUntil + 0.5 && Math.random() < 0.006) flickerUntil = t + 0.05 + Math.random() * 0.25;
+  light = t < flickerUntil ? 0.35 + Math.random() * 0.35 : 0.96 + Math.sin(t * 50) * 0.02;
+  if (t - hissAt > 11 + Math.random() * 40) hissAt = t; // now and then, unprovoked
+  const P = pose(t);
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#020305'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.setTransform(S, 0, 0, S, OX, OY);
+  room(t);
+  ctx.save(); ctx.translate(0, FLOOR * 2); ctx.scale(1, -1); ctx.globalAlpha = 0.22; drawCreature(t, P, true); ctx.restore();
+  ctx.globalAlpha = 1;
+  wetFloor();
+  drawCreature(t, P, false);
+  haze(t);
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const vg = ctx.createRadialGradient(cv.width * 0.45, cv.height * 0.5, Math.min(cv.width, cv.height) * 0.25, cv.width * 0.5, cv.height * 0.5, Math.max(cv.width, cv.height) * 0.75);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.85)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = ctx.createPattern(grain[Math.floor(t * 24) % 4], 'repeat'); ctx.fillRect(0, 0, cv.width, cv.height);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------------------------------------------------------------- provoke it
+let audio = null;
+cv.addEventListener('click', () => {
+  hissAt = (performance.now() - t0) / 1000;
+  try {
+    audio = audio || new AudioContext();
+    const sr = audio.sampleRate, n = Math.floor(sr * 1.6), buf = audio.createBuffer(1, n, sr), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) { const u = i / n; d[i] = (Math.random() * 2 - 1) * Math.min(1, u * 9) * Math.pow(1 - u, 1.4); }
+    const src = audio.createBufferSource(), bp = audio.createBiquadFilter(), g = audio.createGain();
+    bp.type = 'bandpass'; bp.frequency.value = 3200; bp.Q.value = 0.7; g.gain.value = 0.12;
+    src.buffer = buf; src.connect(bp).connect(g).connect(audio.destination); src.start();
+    const o = audio.createOscillator(), og = audio.createGain(), lp = audio.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(62, audio.currentTime); o.frequency.linearRampToValueAtTime(48, audio.currentTime + 1.4);
+    lp.type = 'lowpass'; lp.frequency.value = 260;
+    og.gain.setValueAtTime(0, audio.currentTime); og.gain.linearRampToValueAtTime(0.09, audio.currentTime + 0.15); og.gain.linearRampToValueAtTime(0, audio.currentTime + 1.5);
+    o.connect(lp).connect(og).connect(audio.destination); o.start(); o.stop(audio.currentTime + 1.6);
+  } catch { /* no audio */ }
+});
+</script>
+</body>
+</html>

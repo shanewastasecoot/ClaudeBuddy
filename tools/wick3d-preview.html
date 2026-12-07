@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wick 3D preview</title>
+<style>
+  /* Dev aid: every 3D Wick pose side by side, animated, on dark and light tiles. Open in a browser. */
+  body { margin: 0; padding: 16px; background: #1e2026; color: #ddd; font: 13px "Segoe UI", system-ui, sans-serif; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+  .tile { background: #2b2e36; border-radius: 8px; padding: 8px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .tile.light { background: #e8e4dc; color: #333; }
+  canvas { width: 220px; height: 200px; }
+</style>
+</head>
+<body>
+<div class="grid" id="grid"></div>
+<script src="../wick3d.js"></script>
+<script>
+  const poses = [
+    ['idle', {}], ['idle (light wallpaper)', {}, true], ['looking up-right', { gx: 0.9, gy: 0.5 }], ['blink', { open: 0.1 }],
+    ['walking right', { yaw: 0.6, lean: -0.28 }], ['cheer', { sy: 1.22, flare: 1.35, eyeMode: 1 }], ['flare / note burn', { sy: 1.4, flare: 1.5, eyeMode: 1 }],
+    ['needs you', { lean: 0.4, open: 1.35, mouth: 1 }], ['landing squash', { sx: 1.35, sy: 0.6 }], ['hi (squash wide)', { sx: 1.15, sy: 0.85, eyeMode: 1 }],
+    ['napping', { scale: 0.62, dim: 1, eyeMode: 2, flare: 0.6 }], ['spark (crossing screens)', { ball: 1 }],
+  ];
+  const grid = document.getElementById('grid'), live = [];
+  for (const [name, params, light] of poses) {
+    const tile = document.createElement('div'); tile.className = 'tile' + (light ? ' light' : '');
+    const c = document.createElement('canvas'); const label = document.createElement('div'); label.textContent = name;
+    tile.append(c, label); grid.append(tile);
+    const w = Wick3D.create(c);
+    if (!w.ok) { label.textContent += ' (WebGL failed)'; continue; }
+    live.push([w, params]);
+  }
+  const t0 = performance.now();
+  (function loop(t) { live.forEach(([w, p]) => w.render({ ...p, time: (t - t0) / 1000 })); requestAnimationFrame(loop); })(t0);
+</script>
+</body>
+</html>
