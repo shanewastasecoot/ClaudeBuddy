@@ -675,25 +675,50 @@ function capturePreview(text) {
 
 // ---- clipboard history: the last 10 things you copied, in memory only. Anything a password manager marks as
 // not-for-history (the flags Windows' own clipboard history honours) is skipped.
+// Electron 44+ made the clipboard asynchronous (readText / writeText / has return Promises); everything here awaits,
+// which also works with the older synchronous API.
 let clipHist = [], clipLast = null;
-function clipExcluded() {
+const rawFormat = (name) => `electron application/osclipboard;format="${name}"`;
+const copyText = (t) => Promise.resolve().then(() => clipboard.writeText(t)).catch(() => { /* clipboard busy */ });
+async function readClipText() {
+  const t = await clipboard.readText();
+  return typeof t === 'string' ? t : null;
+}
+/** Has a password manager (or anything else) asked for this not to be kept in clipboard history? */
+async function clipExcluded() {
   try {
-    if (clipboard.readBuffer('ExcludeClipboardContentFromMonitorProcessing').length) return true;
-    const c = clipboard.readBuffer('CanIncludeInClipboardHistory');
-    if (c.length >= 4 && c.readUInt32LE(0) === 0) return true;
-  } catch { /* format not available here */ }
+    if (typeof clipboard.readBuffer === 'function') { // Electron 43 and older
+      if (clipboard.readBuffer('ExcludeClipboardContentFromMonitorProcessing').length) return true;
+      const c = clipboard.readBuffer('CanIncludeInClipboardHistory');
+      return c.length >= 4 && c.readUInt32LE(0) === 0;
+    }
+    if (await clipboard.has(rawFormat('ExcludeClipboardContentFromMonitorProcessing'))) return true;
+    const can = rawFormat('CanIncludeInClipboardHistory');
+    if (!(await clipboard.has(can))) return false;
+    for (const item of await clipboard.read()) {
+      if (!item.types.includes(can)) continue;
+      const bytes = new Uint8Array(await (await item.getType(can)).arrayBuffer());
+      return bytes.length >= 4 && bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0 && bytes[3] === 0; // a DWORD 0: "don't keep"
+    }
+  } catch { /* format not available: treat it as ordinary */ }
   return false;
 }
-function clipTick() {
-  if (!settings.clipHistory) return;
-  let t;
-  try { t = clipboard.readText(); } catch { return; }
-  if (typeof t !== 'string') return; // a copied file or picture can come back as something that isn't text: ignore it
-  if (t === clipLast) return;
-  clipLast = t;
-  if (!t.trim() || t.length > 20000 || clipExcluded()) return;
-  clipHist = desk.pushHistory(clipHist, t, 10);
-  refreshMenus();
+let clipBusy = false;
+async function clipTick() {
+  if (!settings.clipHistory || clipBusy) return;
+  clipBusy = true; // one read at a time (each is async now)
+  try {
+    const t = await readClipText();
+    if (t == null || t === clipLast) return;
+    clipLast = t;
+    if (!t.trim() || t.length > 20000 || (await clipExcluded())) return;
+    clipHist = desk.pushHistory(clipHist, t, 10);
+    refreshMenus();
+  } catch (e) {
+    inputLog(`clipboard read failed: ${e && e.message}`);
+  } finally {
+    clipBusy = false;
+  }
 }
 function clipItems() {
   if (!settings.clipHistory) return [{ label: 'Clipboard history is off (Reactions & reminders → Desk tools)', enabled: false }];
@@ -701,7 +726,7 @@ function clipItems() {
     ...(clipHist.length ? clipHist.map((t) => ({
       label: desk.menuLabel(t),
       click: () => {
-        clipboard.writeText(t);
+        copyText(t);
         clipLast = t;
         clipHist = desk.pushHistory(clipHist, t, 10);
         send('buddy:captured', { kind: 'copy', label: 'copied ✓' });
@@ -721,7 +746,7 @@ function dropMenu(paths) {
   return [
     { label: desk.menuLabel(name, 40), enabled: false },
     { type: 'separator' },
-    { label: one ? 'Copy path' : 'Copy paths', click: () => { clipboard.writeText(paths.join('\r\n')); said(one ? 'path copied ✓' : `${paths.length} paths copied ✓`); } },
+    { label: one ? 'Copy path' : 'Copy paths', click: () => { copyText(paths.join('\r\n')); said(one ? 'path copied ✓' : `${paths.length} paths copied ✓`); } },
     { label: one ? 'Zip it' : 'Zip them', click: () => zipFiles(paths) },
     ...(keep ? [{ label: `Move to ${desk.menuLabel(path.basename(keep) || keep, 30)}`, click: () => moveFiles(paths, keep) }] : []),
     {
@@ -829,7 +854,7 @@ function deskMenu() {
         submenu: [
           ...recentNotes.slice(0, 10).map((n) => ({
             label: `${timeShort(n.t)}  ${desk.menuLabel(n.title ? `${n.title}: ${n.text}` : n.text, 46)}`,
-            toolTip: n.text, click: () => clipboard.writeText(n.text),
+            toolTip: n.text, click: () => copyText(n.text),
           })),
           { type: 'separator' },
           { label: '(click one to copy it)', enabled: false },
@@ -852,13 +877,15 @@ function deskSettingsMenu() {
 }
 
 /** For timers: a surprise in one tick is logged (BUDDY_DEBUG) and skipped, never an error box. */
-const safely = (fn) => () => { try { fn(); } catch (e) { inputLog(`${fn.name} failed: ${e && e.stack}`); } };
+const safely = (fn) => () => {
+  try { Promise.resolve(fn()).catch((e) => inputLog(`${fn.name} failed: ${e && e.stack}`)); } catch (e) { inputLog(`${fn.name} failed: ${e && e.stack}`); }
+};
 
 function startDeskTools() {
   try { applyHotkeys(); } catch (e) { inputLog(`hotkeys failed: ${e && e.stack}`); }
   setInterval(safely(remindTick), 1000);
   setInterval(safely(clipTick), 750);
-  try { const t = clipboard.readText(); clipLast = typeof t === 'string' ? t : null; } catch { /* fine */ } // whatever's on it at start isn't something you just copied
+  readClipText().then((t) => { if (clipLast == null) clipLast = t; }).catch(() => { /* fine */ }); // what's on it at start isn't something you just copied
 }
 
 function reactionsMenu() {
