@@ -2491,8 +2491,9 @@
     }
     b.overId = overId;
 
-    // Xeno: put your cursor on him and he may well hiss at it
-    if (xenoOn() && hovering && !wasHovering && !drag && !asleep() && !lifeBusy()) xHovered();
+    // Xeno: leave your cursor on him and he may well hiss at it (or bolt); press within HOVER_GRACE and you've got him
+    if (hovering && !wasHovering) { hoverStart = now; hoverReacted = false; }
+    if (xenoOn() && hovering && !hoverReacted && now - hoverStart >= HOVER_GRACE && !drag && !asleep() && !lifeBusy()) { hoverReacted = true; xHovered(); }
     wasHovering = hovering;
     // still growing: once it's time, the next calm moment on the floor is a growth spurt
     if ((b.life === 'young1' || b.life === 'young2') && now >= b.lifeUntil && !drag && !offFloor()
@@ -2747,6 +2748,9 @@
   // ---------------------------------------------------------------- mouse
   let ignoring = true;
   let drag = null;
+  const GRIP_PAD = 7;      // px of slack round Xeno once the pointer is on him
+  const HOVER_GRACE = 0.6; // s the pointer can rest on Xeno (time to grab him) before he reacts to it
+  let hoverStart = 0, hoverReacted = false;
 
   function setIgnore(v) {
     if (v === ignoring) return;
@@ -2756,10 +2760,13 @@
 
   function overBuddy(cx, cy) {
     if (xenoOn() && (lifeBusy() || XHIDDEN.has(b.state))) return false; // an egg, a larva, or he's in the ducts: clicks go through
-    if (xenoOn()) { // his pixels on the full-window canvas (a 5×5 neighbourhood: his legs are thin)
+    if (xenoOn()) {
+      // his pixels on the full-window canvas, within 2 px (his legs are thin); once the pointer is on him, within 7 px,
+      // so his crawling and twitching can't slide him out from under it between hovering and pressing
       const r = canvas.getBoundingClientRect(), x = Math.round(cx - r.left), y = Math.round(cy - r.top);
       if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) return false;
-      const d = ctx.getImageData(Math.max(0, x - 2), Math.max(0, y - 2), 5, 5).data;
+      const pad = ignoring ? 2 : GRIP_PAD;
+      const d = ctx.getImageData(Math.max(0, x - pad), Math.max(0, y - pad), pad * 2 + 1, pad * 2 + 1).data;
       for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true;
       return false;
     }
