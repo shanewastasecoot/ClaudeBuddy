@@ -1,7 +1,7 @@
 /**
  * desk.cjs — the plain logic behind his desk tools, kept free of Electron so it can be tested with plain Node:
- * reading "remind me at 3 to call the vendor", checking what scripts POST to /notify, writing the inbox file,
- * and the file shuffling behind dropping files on him.
+ * reading "remind me at 3 to call the vendor", checking what scripts POST to /notify, writing the inbox file (or
+ * notes into an Obsidian vault), and the file shuffling behind dropping files on him.
  */
 'use strict';
 const fs = require('fs');
@@ -170,6 +170,123 @@ function appendInbox(file, text, d = new Date()) {
 /** A file as a markdown link (for dropping files into the inbox). */
 const fileLink = (p) => `[${path.basename(p)}](<file:///${p.replace(/\\/g, '/').replace(/^\/+/, '')}>)`;
 
+// ------------------------------------------------------------------ an Obsidian vault (a second brain)
+// With a vault folder set, each quick note becomes its own file in <vault>/Inbox (front matter: created, source,
+// tags), and gets a [[link]] under "## Buddy" in that day's daily note. The daily note's folder, name format and
+// template come from Obsidian's own Daily notes settings (.obsidian/daily-notes.json) when there are any.
+const pad2 = (n) => String(n).padStart(2, '0');
+const isoDay = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const ordinal = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+/** A date in the moment.js tokens Obsidian uses for daily notes (YYYY MMMM MMM MM M Do DD D dddd ddd HH mm; [text] kept). */
+function momentFormat(d, fmt) {
+  return String(fmt).replace(/\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|Do|DD|D|dddd|ddd|HH|mm/g, (t, lit) => {
+    if (lit !== undefined) return lit;
+    switch (t) {
+      case 'YYYY': return String(d.getFullYear());
+      case 'YY': return String(d.getFullYear()).slice(-2);
+      case 'MMMM': return MONTHS[d.getMonth()];
+      case 'MMM': return MONTHS[d.getMonth()].slice(0, 3);
+      case 'MM': return pad2(d.getMonth() + 1);
+      case 'M': return String(d.getMonth() + 1);
+      case 'Do': return ordinal(d.getDate());
+      case 'DD': return pad2(d.getDate());
+      case 'D': return String(d.getDate());
+      case 'dddd': return WEEKDAYS[d.getDay()];
+      case 'ddd': return WEEKDAYS[d.getDay()].slice(0, 3);
+      case 'HH': return pad2(d.getHours());
+      default: return pad2(d.getMinutes()); // mm
+    }
+  });
+}
+/** The vault's daily-note settings: { folder, format, template } (no Obsidian settings yet: Daily/, YYYY-MM-DD). */
+function vaultConfig(vault) {
+  let c = null;
+  try { c = JSON.parse(fs.readFileSync(path.join(vault, '.obsidian', 'daily-notes.json'), 'utf8')); } catch { /* none */ }
+  if (!c || typeof c !== 'object') return { folder: 'Daily', format: 'YYYY-MM-DD', template: '' };
+  return { folder: String(c.folder || '').replace(/^[\\/]+|[\\/]+$/g, ''), format: String(c.format || 'YYYY-MM-DD'), template: String(c.template || '') };
+}
+/** #tags in the text, as Obsidian reads them (letters, digits, _ - /; not all digits). */
+function noteTags(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/(?:^|\s)#([\p{L}\p{N}_/-]+)/gu)) {
+    const t = m[1].replace(/\/+$/, '');
+    if (t && !/^\d+$/.test(t) && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+/** A file name from the note's first line: links and tags unwrapped, characters Windows or Obsidian dislike dropped. */
+function noteTitle(text) {
+  const first = String(text).replace(/\r/g, '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  let t = first
+    .replace(/^([-*+]\s+(\[.\]\s+)?|#+\s+|>\s*)/, '')
+    .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/(^|\s)#[\p{L}\p{N}_/-]+/gu, '$1')
+    .replace(/[\\/:*?"<>|#^[\]`]/g, ' ')
+    .replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
+  if (t.length > 60) t = t.slice(0, 60).replace(/\s+\S*$/, '') || t.slice(0, 60);
+  return t || 'Note';
+}
+/** The daily note for d: its path (it may not exist yet). */
+function dailyPath(vault, d = new Date()) {
+  const c = vaultConfig(vault);
+  return path.join(vault, c.folder, `${momentFormat(d, c.format)}.md`);
+}
+/** Make the daily note if it isn't there, from the vault's daily-note template when it has one. Returns its path. */
+function ensureDaily(vault, d = new Date()) {
+  const file = dailyPath(vault, d);
+  if (fs.existsSync(file)) return file;
+  const c = vaultConfig(vault);
+  let body = '';
+  if (c.template) {
+    try {
+      const tpl = path.join(vault, /\.md$/i.test(c.template) ? c.template : `${c.template}.md`);
+      body = fs.readFileSync(tpl, 'utf8')
+        .replace(/\{\{date(?::([^}]*))?\}\}/g, (_m, f) => momentFormat(d, f || c.format))
+        .replace(/\{\{time(?::([^}]*))?\}\}/g, (_m, f) => momentFormat(d, f || 'HH:mm'))
+        .replace(/\{\{title\}\}/g, momentFormat(d, c.format));
+    } catch { /* no template after all */ }
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, body, { flag: 'wx' });
+  return file;
+}
+/** Add a line to the "## Buddy" section of d's daily note (the section is made at the end if it isn't there). */
+function appendDaily(vault, line, d = new Date()) {
+  const file = ensureDaily(vault, d);
+  const nl = (s) => (s.includes('\r\n') ? '\r\n' : '\n');
+  const src = fs.readFileSync(file, 'utf8');
+  const eol = nl(src);
+  const lines = src.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^##\s+Buddy\s*$/.test(l));
+  if (at < 0) {
+    const sep = !src.length ? '' : src.endsWith('\n') ? (src.endsWith(`${eol}${eol}`) ? '' : eol) : `${eol}${eol}`;
+    fs.appendFileSync(file, `${sep}## Buddy${eol}${line}${eol}`, 'utf8');
+    return file;
+  }
+  let end = lines.findIndex((l, i) => i > at && /^#{1,2}\s/.test(l));
+  if (end < 0) end = lines.length;
+  while (end > at + 1 && !lines[end - 1].trim()) end--; // after the section's last line, not its trailing blanks
+  lines.splice(end, 0, line);
+  fs.writeFileSync(file, lines.join(eol), 'utf8');
+  return file;
+}
+/** A quick note as its own file in <vault>/Inbox, linked from today's daily note. Returns the new file's path. */
+function vaultNote(vault, text, d = new Date()) {
+  const body = String(text).replace(/\r/g, '').trim();
+  const dir = path.join(vault, 'Inbox');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = uniquePath(dir, `${isoDay(d)} ${hhmm(d).replace(':', '')} ${noteTitle(body)}.md`);
+  const tags = ['inbox', ...noteTags(body).filter((t) => t !== 'inbox')];
+  const front = ['---', `created: ${isoDay(d)}T${hhmm(d)}`, 'source: buddy', 'tags:', ...tags.map((t) => `  - ${t}`), '---', ''];
+  fs.writeFileSync(file, `${front.join('\n')}\n${body}\n`, { encoding: 'utf8', flag: 'wx' });
+  appendDaily(vault, `- ${hhmm(d)} [[${path.basename(file, '.md')}]]`, d);
+  return file;
+}
+
 // ------------------------------------------------------------------ dropped files
 /** dir/name, or "name (2).ext", "name (3).ext"… if that's taken. */
 function uniquePath(dir, name) {
@@ -221,4 +338,5 @@ function pushHistory(list, text, max = 10) {
 module.exports = {
   isReminder, parseReminder, whenLabel, readNotify, limiter, inboxEntry, appendInbox, fileLink,
   uniquePath, moveInto, zipTarget, ZIP_PS, menuLabel, pushHistory, clean,
+  momentFormat, vaultConfig, noteTags, noteTitle, dailyPath, ensureDaily, appendDaily, vaultNote,
 };

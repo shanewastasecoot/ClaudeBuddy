@@ -33,6 +33,7 @@ const DEFAULTS = {
   // desk tools
   reminders: [],      // [{ id, at (ms), text, created }]: kept across restarts; missed ones fire when he starts up
   inboxFile: null,    // where quick notes go (null: Documents\Buddy Inbox.md)
+  vault: null,        // an Obsidian vault folder: when set, each note is its own file in <vault>\Inbox instead
   dropFolder: null,   // the last folder you moved dropped files to ("Move to <it>" in the drop menu)
   hotkeys: true,      // Ctrl+Alt+N quick note, Ctrl+Alt+R reminder, Ctrl+Alt+V clipboard history
   clipHistory: true,  // remember the last 10 things you copied (in memory only, never saved)
@@ -569,6 +570,10 @@ function settleReminder(id, snoozeMin) {
   if (!r) return;
   firing.delete(id);
   removeReminder(id);
+  if (!snoozeMin && vaultDir() && fs.existsSync(vaultDir())) {
+    const d = new Date();
+    try { desk.appendDaily(vaultDir(), `- [x] ${d.toTimeString().slice(0, 5)} ⏰ ${r.text}`, d); } catch { /* the reminder's still done */ }
+  }
   send('buddy:remind-cancel', { id });
   if (snoozeMin) {
     addReminder(Date.now() + snoozeMin * 60000, r.text);
@@ -599,17 +604,55 @@ function httpRemind(body) {
 
 // ---- the inbox
 const inboxPath = () => settings.inboxFile || path.join(app.getPath('documents'), 'Buddy Inbox.md');
+/** The Obsidian vault folder notes go to, or null (then they go to the inbox file). */
+const vaultDir = () => (typeof settings.vault === 'string' && settings.vault ? settings.vault : null);
+/** Where a note lands, for messages: the vault's Inbox folder, or the inbox file. */
+const noteTarget = () => (vaultDir() ? path.join(vaultDir(), 'Inbox') : inboxPath());
+/** A note: its own file in the vault (linked from today's daily note), or a line in the inbox file. Returns the file. */
 function addToInbox(text) {
-  desk.appendInbox(inboxPath(), text);
+  const v = vaultDir();
+  if (!v) { desk.appendInbox(inboxPath(), text); return inboxPath(); }
+  // never quietly write somewhere else: a vault on a drive that's gone should say so
+  if (!fs.existsSync(v)) throw Object.assign(new Error(`vault folder not found: ${v}`), { code: 'vault folder not found' });
+  return desk.vaultNote(v, text);
+}
+/** Open a file or folder of the vault in Obsidian when it's installed (else in whatever Windows uses). */
+function openInObsidian(p) {
+  let obsidian = '';
+  try { obsidian = app.getApplicationNameForProtocol('obsidian://'); } catch { /* treat as missing */ }
+  if (obsidian) shell.openExternal(`obsidian://open?path=${encodeURIComponent(p)}`).catch(() => shell.openPath(p));
+  else shell.openPath(p);
+}
+function openToday() {
+  const v = vaultDir();
+  if (!v) return;
+  try { openInObsidian(desk.ensureDaily(v)); } catch { shell.openPath(v); }
+}
+async function chooseVault() {
+  const r = await dialog.showOpenDialog({
+    title: 'Pick your Obsidian vault folder', defaultPath: vaultDir() || app.getPath('documents'),
+    buttonLabel: 'Use this vault', properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths || !r.filePaths[0]) return;
+  settings.vault = r.filePaths[0];
+  saveSettings();
+  refreshMenus();
+  send('buddy:captured', { kind: 'note', label: `📚 notes go to ${path.basename(settings.vault)} ✓` });
+}
+function stopVault() {
+  settings.vault = null;
+  saveSettings();
+  refreshMenus();
 }
 function httpNote(body) {
   let text = body;
   if (/^\s*\{/.test(body)) { try { text = (JSON.parse(body) || {}).text; } catch { return { ok: false, error: 'bad JSON' }; } }
   text = String(text ?? '').replace(/\r/g, '').trim().slice(0, 4000);
   if (!text) return { ok: false, error: 'send text' };
-  try { addToInbox(text); } catch (e) { return { ok: false, error: `couldn't write the inbox (${e.code || e.message})` }; }
+  let file;
+  try { file = addToInbox(text); } catch (e) { return { ok: false, error: `couldn't write the note (${e.code || e.message})` }; }
   send('buddy:captured', { kind: 'note', label: 'noted ✓' });
-  return { ok: true, file: inboxPath() };
+  return { ok: true, file };
 }
 function openInbox() {
   try { if (!fs.existsSync(inboxPath())) { fs.mkdirSync(path.dirname(inboxPath()), { recursive: true }); fs.writeFileSync(inboxPath(), '# Buddy Inbox\n\n'); } } catch { /* opening will say */ }
@@ -670,6 +713,7 @@ function capturePreview(text) {
     const r = desk.parseReminder(t);
     return r.error ? { kind: 'need-time', label: `⏰ ${r.error}` } : { kind: 'reminder', label: `⏰ ${r.label} — ${r.what}`, r };
   }
+  if (vaultDir()) return { kind: 'note', label: `📝 New note in ${path.basename(vaultDir())}\\Inbox` };
   return { kind: 'note', label: `📝 Adds to ${path.basename(inboxPath())}` };
 }
 
@@ -759,7 +803,7 @@ function dropMenu(paths) {
         moveFiles(paths, r.filePaths[0]);
       },
     },
-    { label: 'Add to inbox', click: () => { try { addToInbox(paths.map(desk.fileLink).join('\n')); said('in the inbox ✓'); } catch { said("couldn't write the inbox ✗"); } } },
+    { label: 'Add to inbox', click: () => { try { addToInbox(vaultDir() ? `Dropped files\n${paths.map((p) => `- ${desk.fileLink(p)}`).join('\n')}` : paths.map(desk.fileLink).join('\n')); said('in the inbox ✓'); } catch { said("couldn't write the inbox ✗"); } } },
     { label: 'Show in folder', click: () => shell.showItemInFolder(paths[0]) },
   ];
 }
@@ -838,16 +882,31 @@ function deskMenu() {
         : [{ label: 'None set: try “remind me in 20 min to…”', enabled: false }],
     },
     { label: 'Clipboard', ...hkLabel('V'), submenu: clipItems() },
-    {
-      label: 'Inbox',
-      submenu: [
-        { label: 'Open inbox', click: openInbox },
-        { label: 'Show in folder', click: () => (fs.existsSync(inboxPath()) ? shell.showItemInFolder(inboxPath()) : shell.openPath(path.dirname(inboxPath()))) },
-        { label: 'Change inbox file…', click: chooseInbox },
-        { type: 'separator' },
-        { label: desk.menuLabel(inboxPath(), 60), enabled: false },
-      ],
-    },
+    vaultDir()
+      ? {
+        label: 'Obsidian',
+        submenu: [
+          { label: "Open today's note", click: openToday },
+          { label: 'Open the vault', click: () => openInObsidian(vaultDir()) },
+          { label: 'Show Inbox folder', click: () => { const d = path.join(vaultDir(), 'Inbox'); shell.openPath(fs.existsSync(d) ? d : vaultDir()); } },
+          { type: 'separator' },
+          { label: 'Change vault folder…', click: chooseVault },
+          { label: `Stop using the vault (back to ${path.basename(inboxPath())})`, click: stopVault },
+          { type: 'separator' },
+          { label: desk.menuLabel(vaultDir(), 60), enabled: false },
+        ],
+      }
+      : {
+        label: 'Inbox',
+        submenu: [
+          { label: 'Open inbox', click: openInbox },
+          { label: 'Show in folder', click: () => (fs.existsSync(inboxPath()) ? shell.showItemInFolder(inboxPath()) : shell.openPath(path.dirname(inboxPath()))) },
+          { label: 'Change inbox file…', click: chooseInbox },
+          { label: 'Use an Obsidian vault…', click: chooseVault },
+          { type: 'separator' },
+          { label: desk.menuLabel(inboxPath(), 60), enabled: false },
+        ],
+      },
     ...(recentNotes.length
       ? [{
         label: 'Recent notifications',

@@ -120,6 +120,15 @@ He's also a small toolbox. Everything below is in his right-click menu (and the 
 - **Quick capture** (**Ctrl+Alt+N**, or middle-click him): a little box pops up over him. Type a note and press Enter
   and it's added to your **inbox**, a markdown file (`Documents\Buddy Inbox.md` by default; menu → **Inbox** to open it
   or pick another file) as a `- [ ]` task line with the time. Shift+Enter for a new line, Esc to close.
+- **Obsidian (a second brain)**: menu → Inbox → **Use an Obsidian vault…** and pick the vault folder. From then on
+  each quick note (and `POST /note`, and *Add to inbox* for dropped files) becomes **its own file** in `<vault>\Inbox`,
+  named from its first line (`2026-12-08 1432 call the vendor.md`), with properties `created`, `source: buddy` and
+  `tags` (`inbox` plus any `#tags` you typed; `[[links]]` work as usual). Each one also gets a `- 14:32 [[link]]` line
+  under **## Buddy** in that day's daily note, and reminders you mark done are ticked off there too
+  (`- [x] 15:00 ⏰ call the vendor`). The daily note follows Obsidian's own *Daily notes* settings (folder, date
+  format, template); with none it's `Daily\YYYY-MM-DD.md`. The menu becomes **Obsidian**: today's note, the vault,
+  the Inbox folder, change vault, or stop using it. If the vault folder goes missing he says so rather than writing
+  somewhere else. Notes for Wick's fire are never written anywhere, vault or not.
 - **Reminders** (**Ctrl+Alt+R** opens the box with "remind me " already typed): start a capture with "remind me" and
   the line under the box shows exactly when it'll go off before you press Enter. He understands things like
   *remind me in 20 min to check the oven*, *remind me at 3 to call the vendor* ("at 3" means the next 3 o'clock),

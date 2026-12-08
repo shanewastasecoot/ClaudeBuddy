@@ -53,4 +53,34 @@ assert.ok(D.readNotify('{oops').error && D.readNotify('{"level":"warn"}').error)
 assert.strictEqual(D.inboxEntry('call vendor\nabout the quote', now), '- [ ] call vendor _(2026-12-07 10:41)_\n  about the quote\n');
 assert.deepStrictEqual(D.pushHistory(['b', 'a', 'c'], 'a'), ['a', 'b', 'c']);
 assert.strictEqual(D.menuLabel('a & b\nc'), 'a && b ⏎ c');
+// the Obsidian vault: a note per file in Inbox, linked from the daily note's "## Buddy" section
+{
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-vault-'));
+  try {
+    assert.strictEqual(D.momentFormat(now, 'dddd, MMMM Do YYYY [w]'), 'Monday, December 7th 2026 w');
+    assert.strictEqual(D.noteTitle('- [ ] call [[Bob|the vendor]] re: #work quote?'), 'call the vendor re quote');
+    assert.strictEqual(D.noteTitle('   \n#only-a-tag'), 'Note');
+    assert.deepStrictEqual(D.noteTags('a #work #a/b #123 x#no #work'), ['work', 'a/b']);
+    const one = D.vaultNote(vault, 'call the vendor #work\nabout the quote', now);
+    assert.strictEqual(path.relative(vault, one), path.join('Inbox', '2026-12-07 1041 call the vendor.md'));
+    assert.strictEqual(fs.readFileSync(one, 'utf8'), '---\ncreated: 2026-12-07T10:41\nsource: buddy\ntags:\n  - inbox\n  - work\n---\n\ncall the vendor #work\nabout the quote\n');
+    const two = D.vaultNote(vault, 'call the vendor', now); // same minute, same title: a second file, not an overwrite
+    assert.ok(two.endsWith('call the vendor (2).md'));
+    const daily = path.join(vault, 'Daily', '2026-12-07.md');
+    assert.strictEqual(fs.readFileSync(daily, 'utf8'), '## Buddy\n- 10:41 [[2026-12-07 1041 call the vendor]]\n- 10:41 [[2026-12-07 1041 call the vendor (2)]]\n');
+    // Obsidian's own daily-note settings win, template included; buddy lines go in their section, not at the end
+    fs.mkdirSync(path.join(vault, '.obsidian'));
+    fs.mkdirSync(path.join(vault, 'Templates'));
+    fs.writeFileSync(path.join(vault, '.obsidian', 'daily-notes.json'), JSON.stringify({ folder: 'Journal/', format: 'YYYY/MMMM/YYYY-MM-DD', template: 'Templates/Day' }));
+    fs.writeFileSync(path.join(vault, 'Templates', 'Day.md'), '# {{date:dddd D MMMM}}\n\n## Buddy\n\n## Notes\n');
+    D.vaultNote(vault, 'first', now);
+    D.appendDaily(vault, '- [x] 10:41 ⏰ stretch', now);
+    assert.strictEqual(fs.readFileSync(path.join(vault, 'Journal', '2026', 'December', '2026-12-07.md'), 'utf8'),
+      '# Monday 7 December\n\n## Buddy\n- 10:41 [[2026-12-07 1041 first]]\n- [x] 10:41 ⏰ stretch\n\n## Notes\n');
+    n += 6;
+  } finally {
+    fs.rmSync(vault, { recursive: true, force: true });
+  }
+}
 console.log(`desk.cjs: ${n} reminder cases and the helpers pass`);
